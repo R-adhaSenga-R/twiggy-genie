@@ -45,7 +45,7 @@ class TokenVerifier:
     async def verify_token(self, token: str) -> AccessToken | None:
         def check() -> AccessToken | None:
             with new_session() as db:
-                row = users.find_token(db, token, "mcp")
+                row = users.find_token(db, token, "mcp", "agent")
                 if row is None:
                     return None
                 return AccessToken(

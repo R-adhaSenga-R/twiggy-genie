@@ -17,6 +17,7 @@ from sqlalchemy import (
     UniqueConstraint,
     func,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db import Base
@@ -51,7 +52,7 @@ class User(Base):
 
 
 class AccessToken(Base):
-    """Web sessions and MCP tokens. Only the SHA-256 hash of a token is stored."""
+    """Web sessions, MCP tokens and Genie's short-lived tokens. Only the hash is stored."""
 
     __tablename__ = "access_tokens"
 
@@ -64,7 +65,7 @@ class AccessToken(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
-    __table_args__ = (CheckConstraint("kind in ('web','mcp')", name="ck_tokens_kind"),)
+    __table_args__ = (CheckConstraint("kind in ('web','mcp','agent')", name="ck_tokens_kind"),)
 
 
 class Restaurant(Base):
@@ -189,3 +190,35 @@ class OrderItem(Base):
     name: Mapped[str] = mapped_column(String(120))
     unit_price: Mapped[int] = mapped_column(Integer)
     quantity: Mapped[int] = mapped_column(Integer)
+
+
+class Conversation(Base):
+    """One chat with Genie. `history` is in the model provider's own format."""
+
+    __tablename__ = "conversations"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    provider: Mapped[str] = mapped_column(String(20))
+    turn: Mapped[int] = mapped_column(Integer, default=0)
+    history: Mapped[list[dict]] = mapped_column(JSONB, default=list)
+    # Confirmation id -> the turn in which it was issued.
+    confirmations: Mapped[dict[str, int]] = mapped_column(JSONB, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ChatMessage(Base):
+    """What the user sees: their message, or Genie's reply with its tool trace."""
+
+    __tablename__ = "chat_messages"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    conversation_id: Mapped[str] = mapped_column(
+        ForeignKey("conversations.id", ondelete="CASCADE"), index=True
+    )
+    role: Mapped[str] = mapped_column(String(10))
+    text: Mapped[str] = mapped_column(Text)
+    trace: Mapped[list[dict]] = mapped_column(JSONB, default=list)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (CheckConstraint("role in ('user','genie')", name="ck_chat_role"),)

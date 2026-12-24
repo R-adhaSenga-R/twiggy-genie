@@ -2,7 +2,9 @@
 
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -20,11 +22,24 @@ class Settings(BaseSettings):
     confirmation_minutes: int = 10
     high_value_limit: int = 2000
 
+    # Genie. The keys are read from the environment and never logged.
+    llm_provider: Literal["gemini", "anthropic"] = "gemini"
+    gemini_api_key: str = Field(default="", repr=False)
+    gemini_model: str = "gemini-3.8-flash"
+    anthropic_api_key: str = Field(default="", repr=False)
+    anthropic_model: str = "claude-haiku-5-5"
+    port: int = 8000
+    mcp_url: str | None = None  # defaults to this server's own /mcp
+
     # Seconds after placing an order at which each status starts.
     sim_accepted_s: float = 15
     sim_preparing_s: float = 45
     sim_out_for_delivery_s: float = 100
     sim_delivered_s: float = 180
+
+    @property
+    def genie_mcp_url(self) -> str:
+        return self.mcp_url or f"http://127.0.0.1:{self.port}/mcp"
 
     @property
     def sqlalchemy_url(self) -> str:

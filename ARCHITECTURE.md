@@ -1,6 +1,6 @@
 # Twiggy Genie: architecture
 
-> Status: sections 2 to 6 are built and tested locally. Genie, the web app, the evals and deployment are still to come.
+> Status: sections 2 to 7 are built and tested locally. Genie has been tested with a scripted model, not yet with a live one. The web app, the evals and deployment are still to come.
 
 Twiggy Genie lets a user order food in plain language, from Twiggy's own chat or from any MCP-capable assistant. The main idea is simple: **the model suggests, the code decides.** Every safety rule lives in the commerce layer, so it holds for every client.
 
@@ -42,13 +42,14 @@ Twiggy Genie lets a user order food in plain language, from Twiggy's own chat or
 | Table | Main fields |
 |---|---|
 | `users` | email, password hash, city, area, lat, lng, diet, allergens, default budget (optional) |
-| `access_tokens` | user, kind (web session or MCP), token hash, expiry, revoked at |
+| `access_tokens` | user, kind (web session, MCP or Genie), token hash, expiry, revoked at |
 | `restaurants`, `dishes` | dataset fields, with the original ids kept |
 | `carts` | user, restaurant, extra allergens, stated limit, version |
 | `cart_items` | cart, dish, quantity |
 | `confirmations` | id, user, cart fingerprint, total, stage (1 or 2), expiry, used at |
 | `orders`, `order_items` | user, restaurant, price at order time, address, placed at, cancelled at |
-| `chat_messages` | user, conversation, role, content, tool trace |
+| `conversations` | user, model provider, turn count, model history, confirmation ids with the turn they were issued in |
+| `chat_messages` | conversation, role, text, tool trace |
 
 Every cart, order, confirmation and chat query is filtered by the signed-in user. The user id always comes from the token or cookie, never from a tool argument.
 
@@ -76,7 +77,7 @@ All tools have typed input and output schemas. Errors use fixed codes such as `A
 2. Any cart change makes the id invalid.
 3. `place_order` repeats every check (price, diet, allergens, open status) in one database transaction, then creates the order.
 4. **Above Rs 2,000:** the first `place_order` call creates no order. It returns `SECOND_CONFIRMATION_REQUIRED` with a new id. Only a call with that second id places the order.
-5. In Genie, code also requires a new user message between the preview and each `place_order` call.
+5. In Genie, code also requires a new user message between the preview and each `place_order` call (section 7).
 
 **Known limit:** an MCP server cannot prove that a person said "yes" in an outside client. It can only make sure that no step is skipped. Genie closes this gap because we control its loop.
 
@@ -108,6 +109,17 @@ All tools have typed input and output schemas. Errors use fixed codes such as `A
 - **Ask one question** when there is nothing to search on ("something nice") or nothing to change ("make it two" with an empty cart).
 - **Never ask** for something already in the profile.
 - **No exact match:** say so and offer the closest safe options.
+
+These choices are made by the model, guided by the prompt. Ordering is different: **code decides whether `place_order` may run** (`app/agent/consent.py`). Both rules must hold:
+
+1. The confirmation id was issued in an earlier turn, so the user has seen the preview and replied.
+2. The reply is not clearly a "no", a "wait" or a question. This rule only refuses. If it is wrong, Genie asks again.
+
+Other points:
+
+- Each turn uses its own MCP token, which lasts 10 minutes and is deleted when the turn ends.
+- Current facts (time, area, diet, allergies, cart) are sent with each user message. Earlier history is never changed, because both model providers return signed reasoning that must be sent back as it was.
+- A failed turn is not saved, so the history stays valid.
 
 ## 8. Web app
 

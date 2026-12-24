@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from app.api import accounts, commerce
+from app.api import accounts, chat, commerce
 from app.errors import AppError
 from app.mcp_server import build_mcp
 
@@ -48,6 +48,7 @@ def create_app() -> FastAPI:
     app = FastAPI(title="Twiggy Commerce API", version="0.1.0", lifespan=lifespan)
     app.include_router(accounts.router)
     app.include_router(commerce.router)
+    app.include_router(chat.router)
     app.add_middleware(McpRoute, mcp_app=mcp_app)
 
     @app.exception_handler(AppError)

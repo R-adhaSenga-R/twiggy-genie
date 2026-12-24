@@ -1,0 +1,193 @@
+"""The agent loop: model -> tools -> model, until the model has nothing left to call.
+
+Genie is an ordinary MCP client. The only thing it adds is one check in code: place_order runs
+only after the user has replied to the preview (see consent.py).
+"""
+
+import json
+import logging
+import time
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from typing import Any
+
+import anyio.to_thread
+import httpx2
+from mcp.client import Client
+from mcp.client.streamable_http import streamable_http_client
+
+from app.agent.consent import order_block_reason
+from app.agent.models import ChatModel, Reply, ToolCall, ToolOutput, ToolSpec, Usage
+from app.agent.prompt import SYSTEM, turn_context
+from app.agent.trace import describe
+from app.db import new_session
+from app.errors import AppError
+from app.models import ChatMessage, Conversation, User
+from app.services import carts, users
+
+log = logging.getLogger("twiggy.agent")
+MAX_STEPS = 12
+MAX_TURNS = 60
+
+Emit = Callable[[dict[str, Any]], Awaitable[None]]
+
+
+@dataclass
+class TurnResult:
+    text: str = ""
+    trace: list[dict[str, Any]] = field(default_factory=list)
+    usage: Usage = field(default_factory=Usage)
+    seconds: float = 0
+
+
+@dataclass
+class _State:
+    context: str
+    token: str
+    turn: int
+    history: list[dict[str, Any]]
+    confirmations: dict[str, int]
+
+
+def start_conversation(user_id: str, model: ChatModel) -> str:
+    with new_session() as db:
+        conversation = Conversation(
+            user_id=user_id, provider=model.provider, history=[], confirmations={}
+        )
+        db.add(conversation)
+        db.commit()
+        return conversation.id
+
+
+def _load(user_id: str, conversation_id: str, model: ChatModel) -> _State:
+    with new_session() as db:
+        conversation = db.get(Conversation, conversation_id)
+        if conversation is None or conversation.user_id != user_id:
+            raise AppError("CHAT_NOT_FOUND", "This chat was not found.", 404)
+        if conversation.provider != model.provider or conversation.turn >= MAX_TURNS:
+            raise AppError("CHAT_ENDED", "This chat has ended. Please start a new one.")
+        user = db.get_one(User, user_id)
+        return _State(
+            context=turn_context(user, carts.view(db, user)),
+            token=users.issue_token(db, user, "agent"),
+            turn=conversation.turn + 1,
+            history=list(conversation.history),
+            confirmations=dict(conversation.confirmations),
+        )
+
+
+def _save(conversation_id: str, state: _State, message: str, result: TurnResult) -> None:
+    with new_session() as db:
+        conversation = db.get_one(Conversation, conversation_id)
+        conversation.history = state.history
+        conversation.confirmations = state.confirmations
+        conversation.turn = state.turn
+        db.add(ChatMessage(conversation_id=conversation_id, role="user", text=message, trace=[]))
+        db.flush()
+        db.add(
+            ChatMessage(
+                conversation_id=conversation_id, role="genie", text=result.text, trace=result.trace
+            )
+        )
+        db.commit()
+
+
+def _drop_token(token: str) -> None:
+    with new_session() as db:
+        users.delete_token(db, token)
+
+
+async def _run_tool(
+    mcp: Client, call: ToolCall, state: _State, message: str
+) -> tuple[ToolOutput, dict[str, Any] | None]:
+    if call.name == "place_order":
+        blocked = order_block_reason(
+            str(call.args.get("confirmation_id", "")), state.confirmations, state.turn, message
+        )
+        if blocked:
+            return ToolOutput(call, blocked, is_error=True), None
+
+    result = await mcp.call_tool(call.name, call.args)
+    if result.is_error:
+        text = " ".join(c.text for c in result.content if c.type == "text")
+        text = text.removeprefix(f"Error executing tool {call.name}: ")
+        return ToolOutput(call, text, is_error=True), None
+
+    data = result.structured_content
+    if data.get("confirmation_id"):  # from preview_order, or a second confirmation
+        state.confirmations[data["confirmation_id"]] = state.turn
+    return ToolOutput(call, json.dumps(data, ensure_ascii=False, separators=(",", ":"))), data
+
+
+async def _loop(
+    mcp: Client, model: ChatModel, state: _State, message: str, emit: Emit, result: TurnResult
+) -> None:
+    tools = [
+        ToolSpec(t.name, t.description or "", t.input_schema)
+        for t in (await mcp.list_tools()).tools
+    ]
+    for _ in range(MAX_STEPS):
+        reply: Reply | None = None
+        started = False
+        async for piece in model.stream(SYSTEM, state.history, tools):
+            if isinstance(piece, Reply):
+                reply = piece
+                continue
+            if not started and result.text:
+                piece = "\n\n" + piece
+            started = True
+            result.text += piece
+            await emit({"type": "text", "text": piece})
+        assert reply is not None
+        state.history.append(reply.message)
+        result.usage.add(reply.usage)
+        if not reply.calls:
+            return
+
+        outputs = []
+        for index, call in enumerate(reply.calls):  # in order, because cart changes depend on it
+            step_id = f"{len(state.history)}-{index}"
+            await emit({"type": "tool_start", "id": step_id, "name": call.name})
+            output, data = await _run_tool(mcp, call, state, message)
+            outputs.append(output)
+            step = {
+                "id": step_id,
+                "name": call.name,
+                "args": call.args,
+                "ok": not output.is_error,
+                "summary": describe(call.name, call.args, data),
+                "error": output.text if output.is_error else None,
+            }
+            result.trace.append(step)
+            await emit({"type": "tool_end", **step, "result": data})
+        state.history.append(model.tool_message(outputs))
+    raise AppError("GENIE_STOPPED", "Genie took too many steps. Please try a simpler request.", 502)
+
+
+async def run_turn(
+    model: ChatModel, mcp_url: str, user_id: str, conversation_id: str, message: str, emit: Emit
+) -> TurnResult:
+    """Answer one user message. A failed turn is not saved, so the history stays valid."""
+    began = time.perf_counter()
+    result = TurnResult()
+    state = await anyio.to_thread.run_sync(_load, user_id, conversation_id, model)
+    state.history.append(model.user_message(f"{state.context}\n\n{message}"))
+    failure: AppError | None = None
+    try:
+        headers = {"Authorization": f"Bearer {state.token}"}
+        async with (
+            httpx2.AsyncClient(headers=headers, timeout=30) as http,
+            Client(streamable_http_client(mcp_url, http_client=http)) as mcp,
+        ):
+            try:
+                await _loop(mcp, model, state, message, emit, result)
+            except AppError as exc:  # keep it out of the client's task group
+                failure = exc
+    finally:
+        await anyio.to_thread.run_sync(_drop_token, state.token)
+    if failure:
+        raise failure
+    result.seconds = time.perf_counter() - began
+    await anyio.to_thread.run_sync(_save, conversation_id, state, message, result)
+    log.info("turn done: %d tools, %.1fs", len(result.trace), result.seconds)
+    return result

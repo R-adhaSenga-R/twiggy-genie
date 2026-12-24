@@ -26,15 +26,21 @@ def database():
 
 
 @pytest.fixture(scope="session")
-def base_url(database):
+def app(database):
+    return create_app()
+
+
+@pytest.fixture(scope="session")
+def base_url(app):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(create_app(), port=port, log_level="warning"))
+    server = uvicorn.Server(uvicorn.Config(app, port=port, log_level="warning"))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
     while not server.started:
         time.sleep(0.02)
+    app.state.mcp_url = f"http://127.0.0.1:{port}/mcp"
     yield f"http://127.0.0.1:{port}"
     server.should_exit = True
     thread.join(5)

@@ -9,7 +9,8 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and the reasons behind it.
 | Part | State |
 |---|---|
 | Commerce API, MCP server, test token | Working locally, with tests |
-| Genie agent and web app | Not built yet |
+| Genie agent and streaming chat API | Built; tested with a scripted model, not yet with a live one |
+| Web app | Not built yet |
 | Evals | Not built yet |
 | Deployment | Not done yet |
 
@@ -72,6 +73,13 @@ npx @modelcontextprotocol/inspector@latest --cli http://localhost:8000/mcp \
 3. `place_order` needs that id. Above ₹2,000 it creates no order the first time. It returns a second id, which needs a second yes from the user.
 
 Refused calls return a tool error that contains a fixed code, such as `ALLERGEN_BLOCKED`, `DIET_BLOCKED`, `RESTAURANT_CLOSED` or `CONFIRMATION_EXPIRED`.
+
+## Genie
+
+Genie is Twiggy's own agent. It is an ordinary MCP client of `/mcp`. Set `LLM_PROVIDER` and the matching key in `.env`.
+
+- `POST /api/chat` with `{"message": "...", "conversation_id": "..."}` streams text, tool steps and results as server-sent events. It needs a web login.
+- `GET /api/orders/{id}/events` streams order status changes.
 
 ## Tests
 

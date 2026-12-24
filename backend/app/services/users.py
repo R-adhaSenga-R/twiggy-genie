@@ -7,7 +7,7 @@ from typing import Literal
 
 from argon2 import PasswordHasher
 from argon2.exceptions import VerificationError
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -16,7 +16,8 @@ from app.domain.geo import CENTRE, locate
 from app.errors import AppError
 from app.models import AccessToken, User
 
-TokenKind = Literal["web", "mcp"]
+TokenKind = Literal["web", "mcp", "agent"]
+AGENT_TOKEN_MINUTES = 10
 _hasher = PasswordHasher()
 _DUMMY_HASH = _hasher.hash(secrets.token_hex(16))
 
@@ -79,7 +80,11 @@ def check_password(db: Session, email: str, password: str) -> User:
 def issue_token(db: Session, user: User, kind: TokenKind, label: str = "") -> str:
     """Return a new token. The plain value is shown once and never stored."""
     settings = get_settings()
-    days = settings.session_days if kind == "web" else settings.mcp_token_days
+    lifetime = {
+        "web": timedelta(days=settings.session_days),
+        "mcp": timedelta(days=settings.mcp_token_days),
+        "agent": timedelta(minutes=AGENT_TOKEN_MINUTES),
+    }[kind]
     token = f"twg_{kind}_{secrets.token_urlsafe(32)}"
     db.add(
         AccessToken(
@@ -87,18 +92,18 @@ def issue_token(db: Session, user: User, kind: TokenKind, label: str = "") -> st
             kind=kind,
             label=label,
             token_hash=_digest(token),
-            expires_at=datetime.now(UTC) + timedelta(days=days),
+            expires_at=datetime.now(UTC) + lifetime,
         )
     )
     db.commit()
     return token
 
 
-def find_token(db: Session, token: str, kind: TokenKind) -> AccessToken | None:
+def find_token(db: Session, token: str, *kinds: TokenKind) -> AccessToken | None:
     return db.scalars(
         select(AccessToken).where(
             AccessToken.token_hash == _digest(token),
-            AccessToken.kind == kind,
+            AccessToken.kind.in_(kinds),
             AccessToken.revoked_at.is_(None),
             AccessToken.expires_at > datetime.now(UTC),
         )
@@ -125,4 +130,9 @@ def revoke_token(db: Session, user: User, token_id: str) -> None:
     if row is None or row.user_id != user.id:
         raise AppError("TOKEN_NOT_FOUND", "No such token was found.", 404)
     row.revoked_at = datetime.now(UTC)
+    db.commit()
+
+
+def delete_token(db: Session, token: str) -> None:
+    db.execute(delete(AccessToken).where(AccessToken.token_hash == _digest(token)))
     db.commit()
