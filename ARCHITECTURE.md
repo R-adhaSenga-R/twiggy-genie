@@ -1,6 +1,6 @@
 # Twiggy Genie: architecture
 
-> Status: sections 2 to 8 are built and tested locally. The evals and deployment are still to come.
+> Status: sections 2 to 9 are built and tested locally. Deployment is still to come.
 
 Twiggy Genie lets a user order food in plain language, from Twiggy's own chat or from any MCP-capable assistant. The main idea is simple: **the model suggests, the code decides.** Every safety rule lives in the commerce layer, so it holds for every client.
 
@@ -57,7 +57,7 @@ Every cart, order, confirmation and chat query is filtered by the signed-in user
 
 | Tool | Purpose |
 |---|---|
-| `search_restaurants` | Search by cuisine, dish, price, rating, spice and ETA; returns only dishes that are safe for the user |
+| `search_restaurants` | Search by cuisine, dish, price, rating, spice and ETA; returns only dishes that are safe for the user. If nothing matches, it gives the reason and up to three safe alternatives |
 | `get_menu` | Menu for one restaurant, with unsafe dishes marked as blocked and the reason |
 | `add_to_cart` | Add a dish; can carry extra allergens mentioned in chat |
 | `view_cart` | Current cart, total and warnings |
@@ -134,6 +134,12 @@ Other points:
 ## 9. Evals
 
 The script runs all 40 sample intents from start to finish against the real MCP server. A scripted user replies "yes" where needed. Scoring reads the database and the tool calls; no AI judge is used. It reports task success, constraint violations, average tool calls, latency and cost. All failures are published.
+
+The results and their limits are in the [README](README.md#evals).
+
+**One failure and what we changed.** For "jain food, gluten free", Genie searched for the word "jain", found nothing and told the user that no restaurant could help. There were 133 suitable dishes. The search only compared words with names, and no dish is called "jain". We could have told Genie not to search that way, but any other assistant would make the same mistake. So we changed the server: words such as "jain", "spicy" and "vegetarian" now work as filters, "gluten-free" and "no peanuts" are applied as allergies, and an empty result explains why and lists safe alternatives.
+
+**What reading the replies taught us.** The first automatic score was 46 of 46, which was wrong. The scorer checked carts and orders but not what Genie said. We added checks for the wrong language, invented dishes, missing questions, uninvited substitutes and false claims that places were closed.
 
 Known data gaps that the agent must handle honestly:
 
