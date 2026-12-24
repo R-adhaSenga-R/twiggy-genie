@@ -70,6 +70,7 @@ def test_search_explains_hidden_dishes(api):
     assert result["matching_dishes"] == 0
     assert result["hidden"]["allergen"] > 0
     assert result["hidden"]["allergens_involved"] == ["shellfish"]
+    assert "allergy (shellfish)" in result["explanation"]
 
 
 def test_search_suggests_real_names(api):
@@ -321,3 +322,57 @@ def test_secrets_are_hashed(api, sql):
 def test_eval_token_rejects_bad_profiles(base_url):
     for bad in ({"diet": "vegan"}, {"city": "Paris"}, {"budget": -5}):
         assert httpx.post(f"{base_url}/api/eval/token", json=bad).status_code == 422
+
+
+@pytest.mark.parametrize(
+    ("city", "query", "expected"),
+    [
+        ("Delhi", "chicken biryani", set()),  # none there, although "Biryani" is in shop names
+        ("Bengaluru", "Dosa Junction 7", {"Dosa Junction 7"}),  # and not Dosa Junction 97
+        ("Bengaluru", "gulab jamun Dosa Junction 7", {"Dosa Junction 7"}),
+    ],
+)
+def test_search_words_match_the_right_things(api, city, query, expected):
+    result = api(city=city).get("/search", params={"query": query}).json()
+    assert {hit["restaurant"]["name"] for hit in result["results"]} == expected
+
+
+def test_search_is_forgiving_about_plurals(api):
+    found = api(city="Mumbai").get("/search", params={"query": "chicken biryanis"}).json()
+    assert found["matching_dishes"] > 0
+
+
+@pytest.mark.parametrize("query", ["jain", "vegetarian dinner", "light jain lunch", "gluten-free"])
+def test_words_that_describe_food_do_not_empty_the_search(api, query):
+    client = api(diet="jain", allergens=["gluten"])
+    everything = client.get("/search").json()["matching_dishes"]
+    assert client.get("/search", params={"query": query}).json()["matching_dishes"] == everything
+
+
+def test_spicy_in_a_search_means_spicy(api):
+    result = api().get("/search", params={"query": "spicy", "limit": 20}).json()
+    assert result["matching_dishes"] > 0
+    assert all(d["spice_level"] >= 3 for hit in result["results"] for d in hit["dishes"])
+
+
+def test_alternatives_are_real_safe_and_close(api):
+    client = api(city="Pune", diet="veg", allergens=["peanut"])
+    result = client.get("/search", params={"query": "paneer biryani"}).json()
+    assert result["matching_dishes"] == 0
+    dishes = [hit["dishes"][0] for hit in result["alternatives"]]
+    assert len(dishes) == 3 and all("Paneer" in d["name"] for d in dishes)
+    assert add(client, dishes[0]["id"]).status_code == 200
+    prawn = api(city="Chennai", allergens=["shellfish"])
+    result = prawn.get("/search", params={"query": "prawn curry"}).json()
+    assert all("shellfish" not in hit["dishes"][0]["allergens"] for hit in result["alternatives"])
+    assert client.get("/search", params={"query": "dosa"}).json()["alternatives"] == []
+
+
+@pytest.mark.parametrize(
+    ("query", "allergen"),
+    [("gluten-free", "gluten"), ("dinner without dairy", "dairy"), ("chaat, no peanuts", "peanut")],
+)
+def test_avoid_words_in_a_search_are_real_filters(api, query, allergen):
+    result = api().get("/search", params={"query": query, "limit": 20}).json()
+    assert result["matching_dishes"] > 0 and result["hidden"]["allergen"] > 0
+    assert all(allergen not in d["allergens"] for hit in result["results"] for d in hit["dishes"])

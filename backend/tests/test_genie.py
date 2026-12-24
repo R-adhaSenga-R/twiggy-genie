@@ -8,6 +8,7 @@ import pytest
 
 from app.agent.consent import refuses_consent
 from app.agent.genie import run_turn, start_conversation
+from app.agent.language import reply_language
 from app.agent.models import Reply, ToolCall, Usage
 from app.db import new_session
 from app.errors import AppError
@@ -205,3 +206,16 @@ def test_order_updates_are_pushed(api, sql):
                 break
     assert seen == ["PREPARING", "OUT_FOR_DELIVERY"]
     assert api().get(f"/orders/{order_id}/events").status_code == 404
+
+
+@pytest.mark.parametrize(
+    ("message", "first", "expected"),
+    [
+        ("make it two", True, "English"),
+        ("kuch teekha khana chahiye", True, "Hinglish"),
+        ("मुझे डोसा चाहिए", True, "Hindi"),
+        ("ok", False, "the same"),
+    ],
+)
+def test_reply_language(message, first, expected):
+    assert reply_language(message, first).startswith(expected)

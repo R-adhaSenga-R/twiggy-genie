@@ -60,6 +60,14 @@ class SearchResult(BaseModel):
     results: list[RestaurantHit]
     matching_dishes: int
     hidden: HiddenMatches
+    alternatives: list[RestaurantHit] = Field(
+        default=[],
+        description="Safe dishes closest to the request, only if nothing matched. They are "
+        "substitutes: offer them, but do not add one until the user agrees",
+    )
+    explanation: str | None = Field(
+        default=None, description="Why nothing was found, in plain words, when that is the case"
+    )
     similar_restaurant_names: list[str] = Field(
         default=[], description="Open restaurants with a similar name, only if nothing matched"
     )

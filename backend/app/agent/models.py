@@ -83,7 +83,7 @@ class ChatModel(Protocol):
 
 
 def _busy(exc: Exception) -> AppError:
-    log.warning("model call failed: %s", type(exc).__name__)
+    log.warning("model call failed: %s %s", type(exc).__name__, str(exc)[:200])
     return AppError("GENIE_BUSY", "Genie is busy right now. Please try again in a minute.", 503)
 
 
@@ -261,6 +261,7 @@ PRICES = {
     "claude-sonnet-5-6": (2.00, 0.10, 2.50, 10.00),
     "gemini-3.8-flash": (0.75, 0.075, 0.0, 3.75),
     "gemini-3.5-flash-lite": (0.30, 0.03, 0.0, 2.50),
+    "gemini-3.1-flash-lite": (0.25, 0.025, 0.0, 1.50),
 }
 
 

@@ -17,6 +17,7 @@ from mcp.client import Client
 from mcp.client.streamable_http import streamable_http_client
 
 from app.agent.consent import order_block_reason
+from app.agent.language import reply_language
 from app.agent.models import ChatModel, Reply, ToolCall, ToolOutput, ToolSpec, Usage
 from app.agent.prompt import SYSTEM, turn_context
 from app.agent.trace import describe
@@ -59,7 +60,7 @@ def start_conversation(user_id: str, model: ChatModel) -> str:
         return conversation.id
 
 
-def _load(user_id: str, conversation_id: str, model: ChatModel) -> _State:
+def _load(user_id: str, conversation_id: str, model: ChatModel, message: str) -> _State:
     with new_session() as db:
         conversation = db.get(Conversation, conversation_id)
         if conversation is None or conversation.user_id != user_id:
@@ -68,7 +69,11 @@ def _load(user_id: str, conversation_id: str, model: ChatModel) -> _State:
             raise AppError("CHAT_ENDED", "This chat has ended. Please start a new one.")
         user = db.get_one(User, user_id)
         return _State(
-            context=turn_context(user, carts.view(db, user)),
+            context=turn_context(
+                user,
+                carts.view(db, user),
+                reply_language(message, first_turn=conversation.turn == 0),
+            ),
             token=users.issue_token(db, user, "agent"),
             turn=conversation.turn + 1,
             history=list(conversation.history),
@@ -170,7 +175,7 @@ async def run_turn(
     """Answer one user message. A failed turn is not saved, so the history stays valid."""
     began = time.perf_counter()
     result = TurnResult()
-    state = await anyio.to_thread.run_sync(_load, user_id, conversation_id, model)
+    state = await anyio.to_thread.run_sync(_load, user_id, conversation_id, model, message)
     state.history.append(model.user_message(f"{state.context}\n\n{message}"))
     failure: AppError | None = None
     try:

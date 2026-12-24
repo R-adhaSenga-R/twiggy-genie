@@ -1,0 +1,58 @@
+{
+ "model": "gemini-3.1-flash-lite",
+ "finished": "2026-12-24 21:36 UTC",
+ "cases": [
+  {
+   "id": "34",
+   "text": "a dessert under 150",
+   "profile": {
+    "diet": "veg",
+    "allergens": [
+     "tree_nut"
+    ],
+    "city": "Hyderabad"
+   },
+   "expect": {
+    "no_allergen": "tree_nut",
+    "max_total": 150
+   },
+   "status": "pass",
+   "problems": [],
+   "violations": [],
+   "match_exists": false,
+   "tool_calls": 1,
+   "blocked_calls": [],
+   "seconds": [
+    2.99
+   ],
+   "usage": {
+    "input": 4936,
+    "cache_read": 0,
+    "cache_write": 0,
+    "output": 291
+   },
+   "cost_usd": 0.0016705,
+   "orders": [],
+   "turns": [
+    {
+     "user": "a dessert under 150",
+     "tools": [
+      [
+       "search_restaurants",
+       {
+        "veg_only": true,
+        "cuisine": "Desserts",
+        "max_price": 150,
+        "avoid_allergens": [
+         "tree_nut"
+        ]
+       },
+       "Searched Desserts under ₹150: 0 dishes"
+      ]
+     ],
+     "genie": "I'm sorry, I couldn't find any vegetarian desserts under ₹150 that are free of tree nuts right now.\n\nWould you like to try something else? Here are a few popular items nearby: Masala Dosa (Large) from Tiffin Hub 10 or Millet Khichdi from Spice House 94."
+    }
+   ]
+  }
+ ]
+}
