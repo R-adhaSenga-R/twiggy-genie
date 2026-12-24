@@ -5,10 +5,12 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.api import accounts, chat, commerce
+from app.config import get_settings
 from app.errors import AppError
 from app.mcp_server import build_mcp
 
@@ -60,6 +62,9 @@ def create_app() -> FastAPI:
     def health() -> dict[str, str]:
         return {"status": "ok"}
 
+    web_dir = get_settings().web_dir
+    if web_dir.is_dir():  # built by `npm run build`; the API also works without it
+        app.mount("/", StaticFiles(directory=web_dir, html=True))
     return app
 
 

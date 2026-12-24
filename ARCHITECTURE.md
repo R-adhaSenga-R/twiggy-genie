@@ -1,6 +1,6 @@
 # Twiggy Genie: architecture
 
-> Status: sections 2 to 7 are built and tested locally. Genie has been tested with a scripted model, not yet with a live one. The web app, the evals and deployment are still to come.
+> Status: sections 2 to 8 are built and tested locally. The evals and deployment are still to come.
 
 Twiggy Genie lets a user order food in plain language, from Twiggy's own chat or from any MCP-capable assistant. The main idea is simple: **the model suggests, the code decides.** Every safety rule lives in the commerce layer, so it holds for every client.
 
@@ -120,6 +120,8 @@ Other points:
 - Each turn uses its own MCP token, which lasts 10 minutes and is deleted when the turn ends.
 - Current facts (time, area, diet, allergies, cart) are sent with each user message. Earlier history is never changed, because both model providers return signed reasoning that must be sent back as it was.
 - A failed turn is not saved, so the history stays valid.
+
+**A real example.** A user set a ₹300 limit and then asked for two portions (₹544). Genie asked whether to raise the limit, and the user replied "haan kar do". The model raised the limit, previewed again and tried to order in the same turn. The code refused, because the user had not seen the new preview, and Genie asked once more.
 
 ## 8. Web app
 

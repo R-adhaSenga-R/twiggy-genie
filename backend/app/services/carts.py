@@ -52,15 +52,15 @@ def cart_view(user: User, cart: Cart) -> CartView:
         issues.append(
             Issue(
                 code="OVER_STATED_LIMIT",
-                message=f"The total ₹{total} is above the limit of ₹{cart.max_total} "
-                "that the user set for this order.",
+                message=f"The total ₹{total:,} is above the ₹{cart.max_total:,} limit "
+                "set for this order.",
             )
         )
     if user.budget is not None and total > user.budget:
         warnings.append(
             Issue(
                 code="OVER_PROFILE_BUDGET",
-                message=f"The total ₹{total} is above the usual budget of ₹{user.budget}.",
+                message=f"The total ₹{total:,} is above your usual budget of ₹{user.budget:,}.",
             )
         )
     limit = get_settings().high_value_limit
@@ -68,7 +68,7 @@ def cart_view(user: User, cart: Cart) -> CartView:
         warnings.append(
             Issue(
                 code="HIGH_VALUE",
-                message=f"The total ₹{total} is above ₹{limit}, so the user must confirm twice.",
+                message=f"Orders above ₹{limit:,} need two confirmations.",
             )
         )
     unknown = unverified_allergens(allergens)
@@ -77,7 +77,7 @@ def cart_view(user: User, cart: Cart) -> CartView:
             Issue(
                 code="ALLERGEN_NOT_VERIFIED",
                 message=f"Twiggy has no allergen data for: {', '.join(unknown)}. "
-                "The user should check with the restaurant.",
+                "Please check with the restaurant.",
             )
         )
     return CartView(

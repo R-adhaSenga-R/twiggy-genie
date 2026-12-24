@@ -92,7 +92,7 @@ class ClaudeModel:
 
     def __init__(self, name: str, api_key: str) -> None:
         self.name = name
-        self._client = anthropic.AsyncAnthropic(api_key=api_key)
+        self._client = anthropic.AsyncAnthropic(api_key=api_key, timeout=40, max_retries=1)
 
     def user_message(self, text: str) -> dict[str, Any]:
         return {"role": "user", "content": [{"type": "text", "text": text}]}
@@ -164,7 +164,9 @@ class GeminiModel:
 
     def __init__(self, name: str, api_key: str) -> None:
         self.name = name
-        self._client = genai.Client(api_key=api_key)
+        # The SDK's default of five attempts can keep a user waiting for minutes.
+        options = g.HttpOptions(timeout=40_000, retry_options=g.HttpRetryOptions(attempts=2))
+        self._client = genai.Client(api_key=api_key, http_options=options)
 
     @staticmethod
     def _dump(content: g.Content) -> dict[str, Any]:

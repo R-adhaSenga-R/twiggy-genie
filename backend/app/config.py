@@ -15,6 +15,7 @@ class Settings(BaseSettings):
 
     database_url: str = "postgresql+psycopg://localhost/twiggy_dev"
     dataset_dir: Path = ROOT / "twiggy_genie_v1"
+    web_dir: Path = ROOT / "web" / "dist"
     cookie_secure: bool = False
 
     session_days: int = 14
@@ -25,7 +26,7 @@ class Settings(BaseSettings):
     # Genie. The keys are read from the environment and never logged.
     llm_provider: Literal["gemini", "anthropic"] = "gemini"
     gemini_api_key: str = Field(default="", repr=False)
-    gemini_model: str = "gemini-3.8-flash"
+    gemini_model: str = "gemini-3.5-flash-lite"
     anthropic_api_key: str = Field(default="", repr=False)
     anthropic_model: str = "claude-haiku-5-5"
     port: int = 8000

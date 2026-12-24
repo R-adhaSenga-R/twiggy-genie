@@ -61,7 +61,7 @@ class SearchResult(BaseModel):
     matching_dishes: int
     hidden: HiddenMatches
     similar_restaurant_names: list[str] = Field(
-        default=[], description="Real names close to the query, given only when nothing matched"
+        default=[], description="Open restaurants with a similar name, only if nothing matched"
     )
 
 

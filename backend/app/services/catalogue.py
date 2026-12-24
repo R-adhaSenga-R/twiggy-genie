@@ -79,7 +79,7 @@ def dish_issue(user: User, dish: Dish, allergens: list[str]) -> Issue | None:
     if not diet_allows(user.diet, dish):
         return Issue(
             code="DIET_BLOCKED",
-            message=f"{dish.name} is blocked: it does not fit the user's {user.diet} diet.",
+            message=f"{dish.name} is blocked: it does not fit a {user.diet} diet.",
         )
     return None
 
@@ -179,7 +179,7 @@ def search(db: Session, user: User, f: SearchFilters) -> SearchResult:
 
     similar: list[str] = []
     if not found and f.query:
-        names = sorted({r.name for _, r in rows})
+        names = sorted({r.name for _, r in rows if r.is_open})
         similar = difflib.get_close_matches(f.query, names, n=3, cutoff=0.5)
 
     return SearchResult(

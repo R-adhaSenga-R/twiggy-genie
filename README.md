@@ -9,25 +9,25 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and the reasons behind it.
 | Part | State |
 |---|---|
 | Commerce API, MCP server, test token | Working locally, with tests |
-| Genie agent and streaming chat API | Built; tested with a scripted model, not yet with a live one |
-| Web app | Not built yet |
+| Genie agent and web app | Working locally with Gemini |
 | Evals | Not built yet |
 | Deployment | Not done yet |
 
 ## Run it locally
 
-You need Python 3.12 or later, [uv](https://docs.astral.sh/uv/) and Postgres.
+You need Python 3.12 or later, [uv](https://docs.astral.sh/uv/), Node.js 22.12 or later, and Postgres.
 
 ```bash
 createdb twiggy_dev
-cp .env.example .env
+cp .env.example .env   # add a Gemini or Claude key for Genie
+(cd web && npm ci && npm run build)
 cd backend
 uv sync
 uv run python -m app.seed
 uv run uvicorn app.main:app --port 8000
 ```
 
-The REST API reference is at `http://localhost:8000/docs`, and the MCP endpoint is `http://localhost:8000/mcp`.
+Open `http://localhost:8000` for the web app. The REST API reference is at `http://localhost:8000/docs`, and the MCP endpoint is `http://localhost:8000/mcp`.
 
 ## Get a test token
 
@@ -80,6 +80,8 @@ Genie is Twiggy's own agent. It is an ordinary MCP client of `/mcp`. Set `LLM_PR
 
 - `POST /api/chat` with `{"message": "...", "conversation_id": "..."}` streams text, tool steps and results as server-sent events. It needs a web login.
 - `GET /api/orders/{id}/events` streams order status changes.
+
+For work on the web app, run `npm run dev` in `web/` next to the backend. It reloads on every change.
 
 ## Tests
 
