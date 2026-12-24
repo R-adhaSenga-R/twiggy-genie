@@ -1,0 +1,84 @@
+# Twiggy Genie
+
+Order food in plain language from any MCP-capable assistant, or from Twiggy's own web chat. Diet, allergy and spending rules are enforced in code, so they hold for every client.
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and the reasons behind it.
+
+## Status
+
+| Part | State |
+|---|---|
+| Commerce API, MCP server, test token | Working locally, with tests |
+| Genie agent and web app | Not built yet |
+| Evals | Not built yet |
+| Deployment | Not done yet |
+
+## Run it locally
+
+You need Python 3.12 or later, [uv](https://docs.astral.sh/uv/) and Postgres.
+
+```bash
+createdb twiggy_dev
+cp .env.example .env
+cd backend
+uv sync
+uv run python -m app.seed
+uv run uvicorn app.main:app --port 8000
+```
+
+The REST API reference is at `http://localhost:8000/docs`, and the MCP endpoint is `http://localhost:8000/mcp`.
+
+## Get a test token
+
+```bash
+curl -X POST http://localhost:8000/api/eval/token \
+  -H 'Content-Type: application/json' \
+  -d '{"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru", "budget": 500}'
+```
+
+This creates a fresh user with that profile and returns `{"token": "..."}`. Send it as `Authorization: Bearer <token>`. It lasts 30 days. Registered users can create and revoke tokens with `/api/tokens`.
+
+## Connect an assistant
+
+**MCP Inspector** (needs a recent Node.js version)
+
+```bash
+npx @modelcontextprotocol/inspector@latest --cli http://localhost:8000/mcp \
+  --transport http --method tools/list --header "Authorization: Bearer <token>"
+```
+
+**Claude Desktop**, through the `mcp-remote` bridge. Add this to `claude_desktop_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "twiggy": {
+      "command": "npx",
+      "args": [
+        "-y", "mcp-remote", "http://localhost:8000/mcp",
+        "--transport", "http-only", "--allow-http",
+        "--header", "Authorization:${TWIGGY_AUTH}"
+      ],
+      "env": { "TWIGGY_AUTH": "Bearer <token>" }
+    }
+  }
+}
+```
+
+## How ordering works
+
+1. `search_restaurants`, then `add_to_cart`.
+2. `preview_order` checks everything and returns a confirmation id. It lasts 10 minutes, works once, and stops working if the cart changes.
+3. `place_order` needs that id. Above ₹2,000 it creates no order the first time. It returns a second id, which needs a second yes from the user.
+
+Refused calls return a tool error that contains a fixed code, such as `ALLERGEN_BLOCKED`, `DIET_BLOCKED`, `RESTAURANT_CLOSED` or `CONFIRMATION_EXPIRED`.
+
+## Tests
+
+```bash
+createdb twiggy_test
+cd backend
+uv run pytest
+```
+
+The tests use a real Postgres database. The MCP tests connect over HTTP with the official client.
