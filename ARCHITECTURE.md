@@ -35,7 +35,7 @@ Twiggy Genie lets a user order food in plain language, from Twiggy's own chat or
 | Database | Postgres on Neon |
 | Agent | Our own small tool-calling loop; model provider set in config |
 | Models | Gemini free tier for development; Claude for the live app and final evals |
-| Hosting | Google Cloud Run with one always-on instance; Railway as backup |
+| Hosting | One Docker container on Railway, which does not sleep during its trial; Render as backup |
 
 ## 2. Data model
 
@@ -139,6 +139,7 @@ Known data gaps that the agent must handle honestly:
 | Distance formula for ETA | Repeatable evals, no storage limits | Google Maps live traffic |
 | Personal bearer tokens | Meets the brief and works through `mcp-remote` | Full OAuth |
 | One restaurant per cart | One ETA, one delivery, simple rules | Multi-restaurant carts |
+| Railway for hosting | No payment card needed, no cold start during the trial | Google Cloud Run (needs a card), Render free plan (sleeps) |
 | Order status from timestamps | No worker, survives restarts | Background job |
 
 ## 11. Build order
