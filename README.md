@@ -2,7 +2,7 @@
 
 Order food in plain language from any MCP-capable assistant, or from Twiggy's own web chat. Diet, allergy and spending rules are enforced in code, so they hold for every client.
 
-**Live app:** https://twiggy-genie-prod.up.railway.app · **MCP endpoint:** https://twiggy-genie-prod.up.railway.app/mcp
+**Live app:** `<YOUR_APP_URL>` · **MCP endpoint:** `<YOUR_APP_URL>/mcp`
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and the reasons behind it.
 
@@ -38,7 +38,7 @@ Open `http://localhost:8000` for the web app. The REST API reference is at `http
 For a local copy, use `http://localhost:8000` instead of the live address.
 
 ```bash
-curl -X POST https://twiggy-genie-prod.up.railway.app/api/eval/token \
+curl -X POST <YOUR_APP_URL>/api/eval/token \
   -H 'Content-Type: application/json' \
   -d '{"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru", "budget": 500}'
 ```
@@ -50,7 +50,7 @@ This creates a fresh user with that profile and returns `{"token": "..."}`. Send
 **MCP Inspector** (needs a recent Node.js version)
 
 ```bash
-npx @modelcontextprotocol/inspector@latest --cli https://twiggy-genie-prod.up.railway.app/mcp \
+npx @modelcontextprotocol/inspector@latest --cli <YOUR_APP_URL>/mcp \
   --transport http --method tools/list --header "Authorization: Bearer <token>"
 ```
 
@@ -62,7 +62,7 @@ npx @modelcontextprotocol/inspector@latest --cli https://twiggy-genie-prod.up.ra
     "twiggy": {
       "command": "npx",
       "args": [
-        "-y", "mcp-remote", "https://twiggy-genie-prod.up.railway.app/mcp",
+        "-y", "mcp-remote", "<YOUR_APP_URL>/mcp",
         "--transport", "http-only",
         "--header", "Authorization:${TWIGGY_AUTH}"
       ],
