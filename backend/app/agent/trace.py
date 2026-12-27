@@ -7,7 +7,9 @@ def describe(name: str, args: dict[str, Any], result: dict[str, Any] | None) -> 
     """One line for the chat, for example: Searched "dosa" under ₹300: 12 dishes."""
     r = result or {}
     if name == "search_restaurants":
-        words = [f'"{args["query"]}"' if args.get("query") else args.get("cuisine") or "dishes"]
+        words = [
+            f'"{args["query"]}"' if args.get("query") else str(args.get("cuisine") or "dishes")
+        ]
         if args.get("max_price"):
             words.append(f"under ₹{args['max_price']}")
         if args.get("max_eta_minutes"):

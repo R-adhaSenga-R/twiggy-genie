@@ -10,3 +10,8 @@ class AppError(Exception):
         self.message = message
         self.status = status
         self.details = details
+
+
+def invalid_input() -> AppError:
+    """For values that only the database can refuse, such as text with a zero byte in it."""
+    return AppError("INVALID_INPUT", "One of the values is not valid.", 422)

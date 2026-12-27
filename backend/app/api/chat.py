@@ -4,16 +4,16 @@ import asyncio
 import json
 import logging
 from collections.abc import AsyncIterator
-from typing import Any
+from typing import Annotated, Any
 
 import anyio.to_thread
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, StringConstraints
 from sqlalchemy import select
 
 from app.agent.genie import run_turn, start_conversation
-from app.agent.models import build_model
+from app.agent.models import ChatModel, build_model
 from app.api.deps import AnyUser, Db, RateLimit, SessionUser
 from app.config import get_settings
 from app.db import new_session
@@ -25,6 +25,17 @@ from app.services import orders
 log = logging.getLogger("twiggy.chat")
 router = APIRouter(prefix="/api")
 chat_limit = RateLimit(calls=20, seconds=60)
+_DAY = 24 * 60 * 60
+user_day_limit = RateLimit(
+    get_settings().daily_messages_per_user,
+    _DAY,
+    "You have used all your Genie messages for today. You can still order from the menu.",
+)
+site_day_limit = RateLimit(
+    get_settings().daily_messages,
+    _DAY,
+    "Genie is fully booked for today. You can still order from the menu.",
+)
 STREAM_HEADERS = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
 
 _running: set[str] = set()  # users with a reply in progress
@@ -32,7 +43,13 @@ _tasks: set[asyncio.Task] = set()  # keeps background tasks alive
 
 
 class ChatIn(BaseModel):
-    message: str = Field(min_length=1, max_length=1000)
+    # The database cannot store a zero byte, so refuse it before the model starts to work.
+    message: Annotated[
+        str,
+        StringConstraints(
+            strip_whitespace=True, min_length=1, max_length=1000, pattern=r"^[^\x00]+$"
+        ),
+    ]
     conversation_id: str | None = None
 
 
@@ -49,6 +66,21 @@ class ChatHistory(BaseModel):
 
 def _event(data: dict[str, Any]) -> str:
     return f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+def _limit_chat(user: SessionUser) -> None:
+    """For each user, because many phones share one address and every message costs money."""
+    chat_limit.hit(user.id)
+    user_day_limit.hit(user.id)
+    site_day_limit.hit("everyone")
+
+
+def _model(request: Request) -> ChatModel:
+    """One model client for the whole app, so that its connections are used again."""
+    state = request.app.state
+    if getattr(state, "model", None) is None:
+        state.model = build_model(get_settings())
+    return state.model
 
 
 @router.get("/chat")
@@ -70,15 +102,14 @@ def latest_chat(db: Db, user: SessionUser) -> ChatHistory:
     )
 
 
-@router.post("/chat", dependencies=[Depends(chat_limit)])
+@router.post("/chat", dependencies=[Depends(_limit_chat)])
 async def chat(body: ChatIn, request: Request, user: SessionUser, db: Db) -> StreamingResponse:
     user_id = user.id
     db.close()  # do not hold a database connection while the reply streams
     if user_id in _running:
         raise AppError("GENIE_REPLYING", "Genie is still replying to your last message.")
-    settings = get_settings()
-    model = getattr(request.app.state, "model", None) or build_model(settings)
-    mcp_url = getattr(request.app.state, "mcp_url", None) or settings.genie_mcp_url
+    model = _model(request)
+    mcp_url = getattr(request.app.state, "mcp_url", None) or get_settings().genie_mcp_url
     _running.add(user_id)
     queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
 

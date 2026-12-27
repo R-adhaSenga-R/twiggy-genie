@@ -4,15 +4,22 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
-from mcp.server.transport_security import TransportSecuritySettings
+from mcp.server.transport_security import RequestBodyLimitMiddleware, TransportSecuritySettings
+from sqlalchemy import select
+from sqlalchemy.exc import DataError
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.api import accounts, chat, commerce
+from app.api.deps import Db
 from app.config import get_settings
-from app.errors import AppError
+from app.db import Base
+from app.errors import AppError, invalid_input
 from app.mcp_server import build_mcp
+
+MAX_BODY = 64 * 1024  # bytes; the web app sends a few kilobytes at most
 
 
 class McpRoute:
@@ -51,15 +58,29 @@ def create_app() -> FastAPI:
     app.include_router(accounts.router)
     app.include_router(commerce.router)
     app.include_router(chat.router)
-    app.add_middleware(McpRoute, mcp_app=mcp_app)
+    app.add_middleware(RequestBodyLimitMiddleware, max_body_size=MAX_BODY)
+    app.add_middleware(McpRoute, mcp_app=mcp_app)  # it has its own size limit
 
     @app.exception_handler(AppError)
     async def app_error(_: Request, exc: AppError) -> JSONResponse:
         error = {"code": exc.code, "message": exc.message, **exc.details}
         return JSONResponse({"error": error}, status_code=exc.status)
 
+    @app.exception_handler(RequestValidationError)
+    async def bad_request(_: Request, exc: RequestValidationError) -> JSONResponse:
+        """FastAPI's own answer without the values sent, because one of them can be a password."""
+        detail = [{key: e[key] for key in ("type", "loc", "msg")} for e in exc.errors()]
+        return JSONResponse({"detail": detail}, status_code=422)
+
+    @app.exception_handler(DataError)
+    async def bad_value(request: Request, _: DataError) -> JSONResponse:
+        return await app_error(request, invalid_input())
+
     @app.get("/health")
-    def health() -> dict[str, str]:
+    def health(db: Db) -> dict[str, str]:
+        """Reads every table, so a version that does not fit the database never goes live."""
+        for mapper in Base.registry.mappers:
+            db.execute(select(mapper.class_).limit(1))
         return {"status": "ok"}
 
     web_dir = get_settings().web_dir

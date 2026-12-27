@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 import anthropic
+import httpx2
 from google import genai
 from google.genai import errors as gemini_errors
 from google.genai import types as g
@@ -73,6 +74,10 @@ class ChatModel(Protocol):
 
     def user_message(self, text: str) -> dict[str, Any]: ...
 
+    def assistant_message(self, text: str) -> dict[str, Any]:
+        """A reply written by our own code, for when the model cannot finish one."""
+        ...
+
     def tool_message(self, outputs: list[ToolOutput]) -> dict[str, Any]: ...
 
     def stream(
@@ -87,6 +92,10 @@ def _busy(exc: Exception) -> AppError:
     return AppError("GENIE_BUSY", "Genie is busy right now. Please try again in a minute.", 503)
 
 
+# An error in the middle of a stream arrives with status 200, so only its type tells what it is.
+_TEMPORARY = ("overloaded_error", "rate_limit_error", "api_error", "timeout_error")
+
+
 class ClaudeModel:
     provider = "anthropic"
 
@@ -96,6 +105,9 @@ class ClaudeModel:
 
     def user_message(self, text: str) -> dict[str, Any]:
         return {"role": "user", "content": [{"type": "text", "text": text}]}
+
+    def assistant_message(self, text: str) -> dict[str, Any]:
+        return {"role": "assistant", "content": [{"type": "text", "text": text}]}
 
     def tool_message(self, outputs: list[ToolOutput]) -> dict[str, Any]:
         return {
@@ -130,10 +142,12 @@ class ClaudeModel:
                 async for text in stream.text_stream:
                     yield text
                 final = await stream.get_final_message()
-        except (anthropic.RateLimitError, anthropic.InternalServerError) as exc:
-            raise _busy(exc) from exc
         except anthropic.APIConnectionError as exc:
             raise _busy(exc) from exc
+        except anthropic.APIStatusError as exc:
+            if exc.status_code == 429 or exc.status_code >= 500 or exc.type in _TEMPORARY:
+                raise _busy(exc) from exc
+            raise
 
         if final.stop_reason not in ("end_turn", "tool_use"):
             # A cut-off or refused response can hold incomplete tool calls, so run none of them.
@@ -174,6 +188,9 @@ class GeminiModel:
 
     def user_message(self, text: str) -> dict[str, Any]:
         return self._dump(g.Content(role="user", parts=[g.Part(text=text)]))
+
+    def assistant_message(self, text: str) -> dict[str, Any]:
+        return self._dump(g.Content(role="model", parts=[g.Part(text=text)]))
 
     def tool_message(self, outputs: list[ToolOutput]) -> dict[str, Any]:
         parts = [
@@ -230,6 +247,8 @@ class GeminiModel:
                         parts.append(part)
                         if part.text and not part.thought:
                             yield part.text
+        except httpx2.TransportError as exc:  # a timeout or a lost connection
+            raise _busy(exc) from exc
         except gemini_errors.APIError as exc:
             if exc.code == 429 or exc.code >= 500:
                 raise _busy(exc) from exc

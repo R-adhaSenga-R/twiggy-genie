@@ -4,7 +4,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from app.models import User
-from app.schemas import CartView
+from app.schemas import CartView, OrderView
 
 SYSTEM = """\
 You are Genie, the ordering assistant of Twiggy, a food delivery app in India. You help one \
@@ -25,8 +25,9 @@ is max_price 300, "in 30 minutes" is max_eta_minutes 30.
 search and as max_total in preview_order.
 - If a later request goes over that limit, the preview is refused. Tell the user the new total and \
 ask if they want to raise the limit. If they agree, preview again with the new max_total.
-- If the user mentions an allergy, pass it as avoid_allergens to both search and add_to_cart, then \
-offer to save it to their profile page.
+- If the user mentions an allergy, pass it as avoid_allergens to the next tool that accepts it. It \
+then also applies to their later orders. You cannot remove it or change the profile. The user can, \
+with "Stop checking" in the cart panel or on the profile page.
 - Put only dish, cuisine or restaurant words in `query`. Diet and allergies are applied for you.
 - If nothing matches, say plainly what was not available and give the reason from `explanation`, \
 for example the allergy. Then offer one or two of the `alternatives` by their exact names. Do not \
@@ -59,9 +60,27 @@ Style
 preview next to your reply, so do not repeat every detail. Write prices as ₹343. Do not show ids."""
 
 
-def turn_context(user: User, cart: CartView, language: str, now: datetime | None = None) -> str:
+INDIA = ZoneInfo("Asia/Kolkata")
+
+
+def _order_line(order: OrderView | None) -> str:
+    if order is None:
+        return "none"
+    return (
+        f"{order.order_id} from {order.restaurant}, ₹{order.total}, {order.status}, "
+        f"placed {order.placed_at.astimezone(INDIA):%d %b %H:%M}"
+    )
+
+
+def turn_context(
+    user: User,
+    cart: CartView,
+    language: str,
+    latest: OrderView | None = None,
+    now: datetime | None = None,
+) -> str:
     """Current facts, sent with each user message so that the earlier history never changes."""
-    now = now or datetime.now(ZoneInfo("Asia/Kolkata"))
+    now = now or datetime.now(INDIA)
     items = ", ".join(f"{i.quantity} x {i.name} ({i.dish_id})" for i in cart.items)
     where = f" from {cart.restaurant.name} ({cart.restaurant.id})" if cart.restaurant else ""
     lines = [
@@ -71,6 +90,7 @@ def turn_context(user: User, cart: CartView, language: str, now: datetime | None
         f"Allergies: {', '.join(cart.allergens_avoided) or 'none'}",
         f"Usual budget: {f'₹{user.budget}' if user.budget else 'not set'}",
         f"Cart: {items}{where}, total ₹{cart.total}" if items else "Cart: empty",
+        f"Latest order: {_order_line(latest)}",
         f"Reply in: {language}",
     ]
     return "<app_context>\n" + "\n".join(lines) + "\n</app_context>"

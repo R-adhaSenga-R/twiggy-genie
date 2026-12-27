@@ -1,12 +1,14 @@
 """Create the tables and load the dataset. Safe to run more than once."""
 
 import json
+from datetime import UTC, datetime, timedelta
 
+from sqlalchemy import delete
 from sqlalchemy.dialects.postgresql import insert
 
 from app.config import get_settings
 from app.db import Base, get_engine
-from app.models import Dish, Restaurant
+from app.models import Dish, Restaurant, User
 
 
 def seed() -> tuple[int, int]:
@@ -23,6 +25,9 @@ def seed() -> tuple[int, int]:
             stmt = insert(model)
             updates = {c.name: stmt.excluded[c.name] for c in model.__table__.c if c.name != "id"}
             conn.execute(stmt.on_conflict_do_update(index_elements=["id"], set_=updates), rows)
+        # Test users whose token has run out can never be used again. Their carts and orders go too.
+        oldest = datetime.now(UTC) - timedelta(days=get_settings().mcp_token_days)
+        conn.execute(delete(User).where(User.is_eval, User.created_at < oldest))
     return len(restaurants), len(dishes)
 
 

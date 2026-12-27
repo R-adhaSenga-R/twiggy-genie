@@ -2,21 +2,30 @@
 
 import asyncio
 import json
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 import pytest
 
 from app.agent.consent import refuses_consent
 from app.agent.genie import run_turn, start_conversation
-from app.agent.language import reply_language
+from app.agent.language import BUTTONS, reply_language
 from app.agent.models import Reply, ToolCall, Usage
+from app.api import chat as chat_api
+from app.api.deps import RateLimit
+from app.config import get_settings
 from app.db import new_session
 from app.errors import AppError
-from app.services import users
+from app.services import orders, users
+from tests.test_commerce import account
 
 
 class ScriptedModel:
-    """Each step is text, or a list of (tool, args). "$id" becomes the latest confirmation id."""
+    """Each step is text, a list of (tool, args), or an error to raise.
+
+    "$id" becomes the latest confirmation id.
+    """
 
     provider = "scripted"
     name = "scripted"
@@ -27,6 +36,9 @@ class ScriptedModel:
 
     def user_message(self, text):
         return {"role": "user", "text": text}
+
+    def assistant_message(self, text):
+        return {"role": "genie", "text": text}
 
     def tool_message(self, outputs):
         self.outputs += outputs
@@ -40,6 +52,8 @@ class ScriptedModel:
 
     async def stream(self, system, history, tools):
         step = self.steps.pop(0)
+        if isinstance(step, Exception):
+            raise step
         usage = Usage(input=100, output=10)
         if isinstance(step, str):
             yield step
@@ -130,11 +144,100 @@ def test_server_refusals_reach_the_model(chat):
     assert not result.trace[0]["ok"]
 
 
-def test_endless_tool_calls_stop_and_are_not_saved(chat):
+def test_endless_tool_calls_stop_and_are_not_saved(chat, sql):
     c = chat(*[[("view_cart", {})]] * 12, "Hello again")
     with pytest.raises(AppError, match="too many steps"):
         c.say("hi")
+    assert saved_history(sql, c) == []
+    assert sql("select 1 from chat_messages where conversation_id = :c", c=c.id) == []
+    assert sql("select 1 from access_tokens where user_id = :u", u=c.user_id) == []
     assert c.say("hi").text == "Hello again"
+
+
+BUSY = AppError("GENIE_BUSY", "Genie is busy right now.", 503)
+
+
+def saved_history(sql, chat):
+    return sql("select history from conversations where id = :c", c=chat.id)[0][0]
+
+
+def test_an_order_is_reported_even_if_the_model_fails_right_after_it(chat, sql):
+    c = chat([ADD], [PREVIEW], "Shall I?", [PLACE], BUSY, "You are welcome.")
+    c.say("a dosa")
+    reply = c.say("yes").text
+    order_id = sql("select id from orders where user_id = :u", u=c.user_id)[0][0]
+    assert reply == f"Your order {order_id} is placed."
+    assert c.events[-1] == {"type": "text", "text": reply}
+    # Genie remembers it too, so it does not offer the same order again.
+    assert saved_history(sql, c)[-1] == {"role": "genie", "text": reply}
+    assert c.say("thanks").text == "You are welcome."
+
+
+def test_history_stays_valid_if_a_turn_breaks_between_two_tool_calls(chat, sql):
+    broken = ("view_cart", {"not_json": object()})
+    c = chat([ADD], [PREVIEW], "Shall I?", [PLACE, broken])
+    c.say("a dosa")
+    assert "is placed" in c.say("yes").text
+    *_, question, note = saved_history(sql, c)
+    assert question["role"] == "user" and note["role"] == "genie"  # no call without its result
+
+
+def test_an_order_is_reported_even_if_its_answer_comes_too_late(chat, monkeypatch):
+    c = chat([ADD], [PREVIEW], "Shall I?", [PLACE], "Never said.")
+    c.say("a dosa")
+    real = orders.place
+
+    def slow(*args):
+        result = real(*args)
+        time.sleep(1.5)
+        return result
+
+    monkeypatch.setattr(orders, "place", slow)
+    monkeypatch.setattr(get_settings(), "turn_seconds", 1)
+    assert "is placed" in c.say("yes").text
+
+
+def test_a_failure_before_the_order_is_still_an_error(chat, sql):
+    c = chat([ADD], BUSY)
+    with pytest.raises(AppError, match="busy"):
+        c.say("a dosa")
+    assert saved_history(sql, c) == []
+
+
+def test_genie_is_told_about_the_latest_order(chat, sql):
+    c = chat([ADD], [PREVIEW], "Shall I?", [PLACE], "Done.", "Yes, it is on its way.")
+    c.say("a dosa")
+    c.say("yes")
+    c.say("did it work?")
+    contexts = [m["text"] for m in saved_history(sql, c) if m["role"] == "user"]
+    assert "Latest order: none" in contexts[0]
+    assert "Latest order: TW" in contexts[2] and "₹343, PLACED" in contexts[2]
+
+
+def test_odd_arguments_go_back_to_the_model(chat):
+    c = chat([("search_restaurants", {"cuisine": ["Chinese", "Biryani"]})], "One cuisine, please?")
+    assert c.say("Chinese or biryani").text == "One cuisine, please?"
+    assert "cuisine" in c.errors[0]
+
+
+def test_an_empty_reply_is_an_error(chat, sql):
+    c = chat("")
+    with pytest.raises(AppError, match="no answer"):
+        c.say("hi")
+    assert saved_history(sql, c) == []
+
+
+def test_a_reply_cannot_take_forever(chat, monkeypatch):
+    class Slow(ScriptedModel):
+        async def stream(self, *args):
+            await asyncio.sleep(30)
+            yield "never"
+
+    monkeypatch.setattr(get_settings(), "turn_seconds", 0.2)
+    c = chat()
+    c.model = Slow()
+    with pytest.raises(AppError, match="too long"):
+        c.say("hi")
 
 
 def test_a_chat_belongs_to_one_user(chat):
@@ -150,9 +253,43 @@ def test_agent_tokens_are_removed(chat, sql):
     assert sql("select 1 from access_tokens where user_id = :u", u=c.user_id) == []
 
 
-@pytest.mark.parametrize("text", ["yes", "Haan kar do", "ok", "place the order", "yes, no onions"])
+AGREES = """
+yes | Yes, place the order | Yes, confirm the large order | yesss | ok | okay, do it | sure
+place the order | please order | let's do it | great, order it | looks good | 👍
+please go ahead | no problem, go ahead
+yes, no onions | yes please | looks good to me | theek hai kar do | order kar dijiye
+Haan kar do | ha | ji haan | haan ji | theek hai | kar do
+हाँ | जी हाँ | ठीक है | कर दो
+"""
+DOES_NOT_AGREE = """
+I'm fine, thanks | I'm good | ok, no thanks | yes, no thanks | yes, is it spicy?
+no | nope | not now | not sure | I'm not sure | not okay | no, that's ok | I never said yes
+can't confirm yet | won't confirm | can you confirm the price | confirm the price first
+wait | later | leave it | never mind | hmm | too expensive | ok let me think | one minute
+I will confirm in the evening | yes please save it | yes tomorrow | order it at 8 | yes 2
+yes, no nuts | yes, I'm allergic to nuts | yes the paneer one | yes to my office | yes it's wrong
+yes confirm cancellation | don't worry, I'll cook | no problem, next time | yeah right | yes ❌
+haan kal | haan do | haan ek minute | haan galat hai | haan band karo | हाँ कल | हाँ बंद करो
+yes but make it two | yes, add a coke | yes if it is not spicy | ok show me pizza | ok 2
+ok but is it spicy? | show me something good | great, what else do you have
+ji nahi | nahi ji | na ji | haan nahi | bilkul nahi | nahi, theek hai rehne do | nhi
+mat karo | ruko | cancel kar do | baad mein | kuch aur dikhao | kitna hua
+नहीं | जी नहीं | बिल्कुल नहीं | मत करो | रुको | रद्द करो | रहने दो | कितना हुआ
+"""
+
+
+def phrases(text):
+    return [p.strip() for line in text.strip().splitlines() for p in line.split("|")]
+
+
+@pytest.mark.parametrize("text", phrases(AGREES))
 def test_agreement_is_recognised(text):
     assert not refuses_consent(text)
+
+
+@pytest.mark.parametrize("text", phrases(DOES_NOT_AGREE))
+def test_anything_else_is_not_agreement(text):
+    assert refuses_consent(text)
 
 
 # --- HTTP -------------------------------------------------------------------
@@ -186,6 +323,54 @@ def test_chat_needs_a_web_login(api):
     assert api().post("/chat", json={"message": "hi"}).status_code == 401
 
 
+def test_chat_history_is_private(app, base_url):
+    first, second = (account(base_url, f"private{i}@example.com") for i in (1, 2))
+    app.state.model = ScriptedModel("Hello.")
+    first.post("/chat", json={"message": "only for me"})
+    assert len(first.get("/chat").json()["messages"]) == 2
+    assert second.get("/chat").json() == {"conversation_id": None, "messages": []}
+
+
+def test_errors_reach_the_browser(app, web):
+    app.state.model = ScriptedModel(BUSY)
+    last = read_events(web.post("/chat", json={"message": "hi"}))[-1]
+    assert last == {"type": "error", "code": "GENIE_BUSY", "message": BUSY.message}
+
+
+def test_one_reply_at_a_time(app, web):
+    class Slow(ScriptedModel):
+        async def stream(self, *args):
+            await asyncio.sleep(1)
+            async for piece in super().stream(*args):
+                yield piece
+
+    app.state.model = Slow("first", "second")
+    with ThreadPoolExecutor() as pool:
+        first = pool.submit(web.post, "/chat", json={"message": "hi"})
+        time.sleep(0.4)
+        refused = web.post("/chat", json={"message": "again"})
+    assert refused.json()["error"]["code"] == "GENIE_REPLYING"
+    assert read_events(first.result())[-1]["type"] == "done"
+
+
+def test_daily_limit_of_messages(app, web, monkeypatch):
+    app.state.model = ScriptedModel("Hello.", "Hello.")
+    monkeypatch.setattr(chat_api, "user_day_limit", RateLimit(1, 60, "All used for today."))
+    assert web.post("/chat", json={"message": "hi"}).status_code == 200
+    refused = web.post("/chat", json={"message": "hi"})
+    assert refused.status_code == 429 and "All used" in refused.json()["error"]["message"]
+
+
+def test_button_texts_are_the_same_in_the_web_app_and_here():
+    page = (get_settings().web_dir.parent / "src" / "Chat.tsx").read_text("utf-8").lower()
+    assert all(f'"{text}"' in page for text in BUTTONS)
+
+
+@pytest.mark.parametrize("message", ["", "   ", "a\x00b", "x" * 1001])
+def test_unusable_messages_are_refused_before_the_model_starts(web, message):
+    assert web.post("/chat", json={"message": message}).status_code == 422
+
+
 def test_order_updates_are_pushed(api, sql):
     client = api()
     client.post("/cart/items", json={"dish_id": "D0001"})
@@ -215,6 +400,9 @@ def test_order_updates_are_pushed(api, sql):
         ("kuch teekha khana chahiye", True, "Hinglish"),
         ("मुझे डोसा चाहिए", True, "Hindi"),
         ("ok", False, "the same"),
+        ("Yes, place the order", False, "the same"),  # sent by a button, not typed
+        ("I want veg chow mein under 250", True, "English"),
+        ("ek masala dosa bhejo", True, "Hinglish"),
     ],
 )
 def test_reply_language(message, first, expected):

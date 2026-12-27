@@ -16,7 +16,10 @@ class Settings(BaseSettings):
     database_url: str = "postgresql+psycopg://localhost/twiggy_dev"
     dataset_dir: Path = ROOT / "twiggy_genie_v1"
     web_dir: Path = ROOT / "web" / "dist"
-    cookie_secure: bool = False
+    cookie_secure: bool = False  # the cookie is also secure whenever the request came by https
+    # The header in which the host's proxy puts the caller's address, for example X-Real-IP on
+    # Railway. Leave it empty if there is no such proxy, because a caller could then fake it.
+    client_ip_header: str = ""
 
     session_days: int = 14
     mcp_token_days: int = 30
@@ -29,6 +32,10 @@ class Settings(BaseSettings):
     gemini_model: str = "gemini-3.1-flash-lite"
     anthropic_api_key: str = Field(default="", repr=False)
     anthropic_model: str = "claude-haiku-5-5"
+    turn_seconds: float = 150  # longest time for one reply
+    # Every message can make several paid model calls, so there is a limit for each day.
+    daily_messages_per_user: int = 200
+    daily_messages: int = 3000
     port: int = 8000
     mcp_url: str | None = None  # defaults to this server's own /mcp
 

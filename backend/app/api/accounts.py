@@ -83,31 +83,35 @@ def _me(user: User) -> Me:
     return Me.model_validate(user, from_attributes=True)
 
 
-def _start_session(db: Db, user: User, response: Response) -> Me:
+def _start_session(db: Db, user: User, request: Request, response: Response) -> Me:
     settings = get_settings()
     response.set_cookie(
         COOKIE,
         users.issue_token(db, user, "web"),
         max_age=settings.session_days * 86400,
         httponly=True,
-        secure=settings.cookie_secure,
+        secure=settings.cookie_secure or request.url.scheme == "https",
         samesite="lax",
     )
     return _me(user)
 
 
 login_limit = RateLimit(calls=20, seconds=60)
+# Also for each account: behind some hosts a caller can pretend to have many addresses.
+account_limit = RateLimit(calls=10, seconds=300)
 eval_limit = RateLimit(calls=300, seconds=60)
 
 
 @router.post("/auth/signup", status_code=201, dependencies=[Depends(login_limit)])
-def sign_up(body: SignUpIn, response: Response, db: Db) -> Me:
-    return _start_session(db, users.create_user(db, **body.model_dump()), response)
+def sign_up(body: SignUpIn, request: Request, response: Response, db: Db) -> Me:
+    return _start_session(db, users.create_user(db, **body.model_dump()), request, response)
 
 
 @router.post("/auth/login", dependencies=[Depends(login_limit)])
-def log_in(body: LoginIn, response: Response, db: Db) -> Me:
-    return _start_session(db, users.check_password(db, body.email, body.password), response)
+def log_in(body: LoginIn, request: Request, response: Response, db: Db) -> Me:
+    account_limit.hit(body.email.lower())
+    user = users.check_password(db, body.email, body.password)
+    return _start_session(db, user, request, response)
 
 
 @router.post("/auth/logout", status_code=204)

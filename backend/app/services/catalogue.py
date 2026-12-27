@@ -1,22 +1,23 @@
 """Search and menus."""
 
 import difflib
-import re
-from collections import defaultdict
-from collections.abc import Callable
-from dataclasses import dataclass, field, replace
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
 from typing import Literal
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.domain.food import (
-    KNOWN_ALLERGENS,
-    diet_allows,
-    matching_allergens,
-    normalise_allergens,
-)
+from app.domain.food import diet_allows, matching_allergens, normalise_allergens
 from app.domain.geo import travel_minutes
+from app.domain.words import (
+    OTHER_NAMES,
+    Wanted,
+    found_in,
+    split_avoided,
+    split_words,
+    understand,
+)
 from app.errors import AppError
 from app.models import Cart, Dish, Restaurant, User
 from app.schemas import (
@@ -72,7 +73,7 @@ def travel_to(user: User, r: Restaurant) -> int | None:
 
 def active_allergens(user: User, cart: Cart | None, extra: list[str] | None = None) -> list[str]:
     in_cart = cart.extra_allergens if cart else []
-    return sorted({*user.allergens, *in_cart, *normalise_allergens(extra or [])})
+    return normalise_allergens([*user.allergens, *in_cart, *(extra or [])])
 
 
 def dish_issue(user: User, dish: Dish, allergens: list[str]) -> Issue | None:
@@ -117,65 +118,34 @@ def _dish_fields(dish: Dish, travel: int | None) -> dict:
     }
 
 
-def _words(text: str) -> list[str]:
-    """Lower-case words without a plural "s", so "biryanis" finds "Biryani"."""
-    words = [w.strip(".,!?'\"()").lower() for w in text.split()]
-    return [w[:-1] if len(w) > 3 and w.endswith("s") else w for w in words if w]
+_food_words: set[str] = set()
 
 
-# Words that assistants often put in a search, but that describe a dish rather than name it.
-_TRAITS: dict[str, Callable[[Dish], bool]] = {
-    "spicy": lambda d: d.spice_level >= 3,
-    "hot": lambda d: d.spice_level >= 3,
-    "mild": lambda d: d.spice_level <= 1,
-    "jain": lambda d: d.jain_friendly,
-    "veg": lambda d: d.veg_type == "veg",
-    "vegetarian": lambda d: d.veg_type == "veg",
-    "nonveg": lambda d: d.veg_type == "nonveg",
-}
-_FILLER = frozenset(
-    "a an and any best breakfast delicious dinner dish food for friendly from good in light lunch "
-    "meal menu near nice or order some something tasty the with".split()
-)
-# "gluten-free", "no peanuts", "without dairy"
-_AVOID_PHRASE = re.compile(r"\b(?:(tree nut|\w+)[- ]free|(?:no|without) (tree nuts?|\w+))\b", re.I)
+def _is_food_word(db: Session, word: str) -> bool:
+    """Whether a dish or cuisine in any city has this word. A new dataset needs a restart."""
+    if not _food_words:
+        names = [*db.scalars(select(Dish.name).distinct())]
+        names += db.scalars(select(Restaurant.cuisine).distinct())
+        # Added in one step, because another request may be reading.
+        _food_words.update({w for name in names for w in split_words(name.split(" (")[0])})
+    return word in OTHER_NAMES or any(w.startswith(word) for w in _food_words)
 
 
-def split_avoided(query: str) -> tuple[str, list[str]]:
-    """Take allergens out of a query, so that "gluten-free dosa" can never return gluten."""
-    avoided: list[str] = []
-
-    def take(match: re.Match[str]) -> str:
-        names = normalise_allergens([match[1] or match[2]])
-        if not set(names) <= set(KNOWN_ALLERGENS):
-            return match[0]  # for example "sugar-free": leave it, we have no data for it
-        avoided.extend(names)
-        return " "
-
-    return _AVOID_PHRASE.sub(take, query).strip(), avoided
-
-
-def _found(word: str, text: str) -> bool:
-    """Whether a word of the text starts with this word. Numbers must match in full."""
-    tokens = re.findall(r"\w+", text.lower())
-    return word in tokens if word.isdigit() else any(t.startswith(word) for t in tokens)
-
-
-def _matches_text(f: SearchFilters, dish: Dish, r: Restaurant) -> bool:
-    if f.cuisine and not all(_found(w, r.cuisine) for w in _words(f.cuisine)):
+def _matches_words(want: Wanted, dish: Dish, r: Restaurant, can_name_place: bool) -> bool:
+    if not want.fits(dish):
         return False
-    words = [w for w in _words((f.query or "").replace("-", " ")) if w not in _FILLER]
-    if not all(_TRAITS[w](dish) for w in words if w in _TRAITS):
-        return False
-    words = [w for w in words if w not in _TRAITS]
-    # The words can describe the dish or name the restaurant.
-    food = [w for w in words if _found(w, f"{dish.name} {r.cuisine}")]
-    rest = [w for w in words if w not in food]
-    if not rest or all(_found(w, r.name) for w in words):
+    food = [
+        w
+        for w in want.names
+        if found_in(w, f"{dish.name} {r.cuisine}") or found_in(OTHER_NAMES.get(w, w), r.cuisine)
+    ]
+    rest = [w for w in want.names if w not in food]
+    # The words describe the dish or name the restaurant.
+    if not rest or (can_name_place and all(found_in(w, r.name) for w in want.names)):
         return True
     # Or both, as in "gulab jamun Dosa Junction 7". One leftover word is not enough: otherwise
     # "chicken biryani" would find every chicken dish at a place called Biryani Hub.
-    return len(rest) >= 2 and all(_found(w, r.name) for w in rest)
+    return len(rest) >= 2 and all(found_in(w, r.name) for w in rest)
 
 
 def _matches_taste(f: SearchFilters, dish: Dish, r: Restaurant) -> bool:
@@ -188,41 +158,60 @@ def _matches_taste(f: SearchFilters, dish: Dish, r: Restaurant) -> bool:
 
 
 def _alternatives(
-    f: SearchFilters, safe: list[tuple[Dish, Restaurant]], blocked_cuisines: set[str]
+    f: SearchFilters,
+    wanted: list[Wanted],
+    safe: list[tuple[Dish, Restaurant]],
+    blocked_cuisines: set[str],
+    travel: dict[str, int],
 ) -> list[tuple[Dish, Restaurant]]:
     """Up to three real dishes close to the request, from different dish names."""
-    words = _words(f"{f.query or ''} {f.cuisine or ''}")
+    words = {w for want in wanted for w in want.names} | {*split_words(f.cuisine or "")}
 
     def closeness(pair: tuple[Dish, Restaurant]) -> tuple:
         dish, r = pair
-        shared = sum(_found(w, dish.name) for w in words)
-        return (-shared, r.cuisine not in blocked_cuisines, -dish.rating, dish.id)
+        shared = sum(found_in(w, dish.name) for w in words)
+        over = f.max_price is not None and dish.price > f.max_price
+        slow = f.max_eta_minutes is not None and (
+            dish.prep_minutes + travel[r.id] > f.max_eta_minutes
+        )
+        return (-shared, over + slow, r.cuisine not in blocked_cuisines, -dish.rating, dish.id)
 
+    # A substitute must still be vegetarian or Jain if the request said so.
+    fitting = [
+        (dish, r)
+        for dish, r in safe
+        if (not f.veg_only or dish.veg_type == "veg") and any(w.fits_diet(dish) for w in wanted)
+    ]
     picked: dict[str, tuple[Dish, Restaurant]] = {}
-    for dish, r in sorted(safe, key=closeness):
+    for dish, r in sorted(fitting, key=closeness):
         picked.setdefault(dish.name.split(" (")[0], (dish, r))
         if len(picked) == 3:
             break
     return list(picked.values())
 
 
-def _explain_empty(f: SearchFilters, hidden: HiddenMatches, diet: str) -> str:
+def _explain_empty(
+    f: SearchFilters, wanted: list[Wanted], why: set[str], allergens: set[str], diet: str
+) -> str:
     """State the reason in words, so an assistant does not have to work it out from counts."""
     subject = f.query or f.cuisine or "this search"
-    reasons = []
-    if hidden.allergen:
-        names = ", ".join(a.replace("_", " ") for a in hidden.allergens_involved)
-        reasons.append(f"conflict with the user's allergy ({names})")
-    if hidden.diet:
-        reasons.append(f"do not fit the user's {diet} diet")
-    if hidden.closed_restaurant:
-        reasons.append("are at restaurants that are closed now")
-    if hidden.over_price:
-        reasons.append(f"cost more than ₹{f.max_price}")
-    if hidden.too_slow:
-        reasons.append(f"take longer than {f.max_eta_minutes} minutes")
+    names = ", ".join(a.replace("_", " ") for a in sorted(allergens))
+    texts = {
+        "allergen": f"conflict with the user's allergy ({names})",
+        "diet": f"do not fit the user's {diet} diet",
+        "closed_restaurant": "are at restaurants that are closed now",
+        "over_price": f"cost more than ₹{f.max_price}",
+        "too_slow": f"take longer than {f.max_eta_minutes} minutes",
+        "other_filters": "do not fit the rating, spice or vegetarian filter of this search",
+    }
+    reasons = [text for key, text in texts.items() if key in why]
+    if any(w.leaves_out_food for w in wanted):
+        return (
+            f"This search does not understand: {subject}. It can leave out allergens, but no other "
+            "food. Search for what the user wants, and then pick a dish without it."
+        )
     if not reasons:
-        return f"No restaurant in the user's city has a match for {subject}."
+        return f"No dish or restaurant in the user's city matches the words: {subject}."
     return (
         f"Nothing can be ordered for {subject}. The dishes that match {'; others '.join(reasons)}. "
         "Any other dish is a substitute that the user has not agreed to yet."
@@ -231,43 +220,58 @@ def _explain_empty(f: SearchFilters, hidden: HiddenMatches, diet: str) -> str:
 
 def search(db: Session, user: User, f: SearchFilters) -> SearchResult:
     query, avoided = split_avoided(f.query or "")
-    f = replace(f, query=query or None, avoid_allergens=[*f.avoid_allergens, *avoided])
+    wanted = understand(query)
+    cuisine = split_words(f.cuisine or "")
+    # "dosa" means the dish, not everything at a place called Dosa Junction.
+    names_place = [len(w.names) > 1 or not _is_food_word(db, "".join(w.names)) for w in wanted]
     rows = db.execute(
         select(Dish, Restaurant)
         .join(Restaurant, Dish.restaurant_id == Restaurant.id)
         .where(Restaurant.city == user.city)
     ).all()
-    allergens = active_allergens(user, db.get(Cart, user.id), f.avoid_allergens)
-    travel = {r.id: travel_to(user, r) or 0 for _, r in rows}
-    hidden = HiddenMatches()
-    involved: set[str] = set()
+    allergens = active_allergens(user, db.get(Cart, user.id), [*f.avoid_allergens, *avoided])
+    travel = {r.id: travel_to(user, r) or 0 for r in {r.id: r for _, r in rows}.values()}
     found: list[tuple[Dish, Restaurant]] = []
     safe: list[tuple[Dish, Restaurant]] = []  # everything this user could order
+    counts: Counter[str] = Counter()
+    involved: set[str] = set()
+    why: set[str] = set()  # the main reason of every dish that matches the words
+    blockers: set[str] = set()
     blocked_cuisines: set[str] = set()
 
     for dish, r in rows:
         hits = matching_allergens(dish, allergens)
-        if not hits and diet_allows(user.diet, dish) and r.is_open:
+        fits_diet = diet_allows(user.diet, dish)
+        if not hits and fits_diet and r.is_open:
             safe.append((dish, r))
-        if not (_matches_text(f, dish, r) and _matches_taste(f, dish, r)):
+        if not all(found_in(w, r.cuisine) for w in cuisine) or not any(
+            _matches_words(w, dish, r, place) for w, place in zip(wanted, names_place, strict=True)
+        ):
             continue
         blocked_cuisines.add(r.cuisine)
+        fits_taste = _matches_taste(f, dish, r)
         if hits:
-            hidden.allergen += 1
-            involved.update(hits)
-        elif not diet_allows(user.diet, dish):
-            hidden.diet += 1
+            reason = "allergen"
+        elif not fits_diet:
+            reason = "diet"
         elif not r.is_open:
-            hidden.closed_restaurant += 1
+            reason = "closed_restaurant"
+        elif not fits_taste:
+            reason = "other_filters"
         elif f.max_price is not None and dish.price > f.max_price:
-            hidden.over_price += 1
+            reason = "over_price"
         elif f.max_eta_minutes is not None and (
             dish.prep_minutes + travel[r.id] > f.max_eta_minutes
         ):
-            hidden.too_slow += 1
+            reason = "too_slow"
         else:
             found.append((dish, r))
-    hidden.allergens_involved = sorted(involved)
+            continue
+        why.add(reason)
+        blockers.update(hits)
+        if fits_taste or reason == "other_filters":
+            counts[reason] += 1
+            involved.update(hits)
 
     sort_keys = {
         "rating": lambda p: (-p[0].rating, p[0].price, p[0].id),
@@ -293,14 +297,14 @@ def search(db: Session, user: User, f: SearchFilters) -> SearchResult:
             for pairs in list(grouped.values())[: f.limit]
         ],
         matching_dishes=len(found),
-        hidden=hidden,
+        hidden=HiddenMatches(**counts, allergens_involved=sorted(involved)),
         alternatives=[
             RestaurantHit(
                 restaurant=restaurant_info(r), dishes=[DishInfo(**_dish_fields(d, travel[r.id]))]
             )
-            for d, r in ([] if found else _alternatives(f, safe, blocked_cuisines))
+            for d, r in ([] if found else _alternatives(f, wanted, safe, blocked_cuisines, travel))
         ],
-        explanation=None if found else _explain_empty(f, hidden, user.diet),
+        explanation=None if found else _explain_empty(f, wanted, why, blockers, user.diet),
         similar_restaurant_names=similar,
     )
 

@@ -5,7 +5,7 @@ from typing import Annotated
 from fastapi import APIRouter, Query
 from pydantic import BaseModel, Field
 
-from app.api.deps import AnyUser, Db
+from app.api.deps import AnyUser, Db, SessionUser
 from app.schemas import CartView, Menu, OrderView, PastOrders, PlaceResult, Preview, SearchResult
 from app.services import carts, catalogue, orders
 
@@ -15,9 +15,9 @@ router = APIRouter(prefix="/api")
 class SearchQuery(BaseModel):
     query: str | None = Field(default=None, max_length=100)
     cuisine: str | None = Field(default=None, max_length=40)
-    max_price: int | None = Field(default=None, gt=0)
+    max_price: int | None = Field(default=None, gt=0, le=1_000_000)
     min_rating: float | None = Field(default=None, ge=0, le=5)
-    max_eta_minutes: int | None = Field(default=None, gt=0)
+    max_eta_minutes: int | None = Field(default=None, gt=0, le=1_000)
     min_spice: int | None = Field(default=None, ge=0, le=5)
     max_spice: int | None = Field(default=None, ge=0, le=5)
     veg_only: bool = False
@@ -35,7 +35,7 @@ class Quantity(BaseModel):
 
 
 class PreviewIn(BaseModel):
-    max_total: int | None = Field(default=None, gt=0)
+    max_total: int | None = Field(default=None, gt=0, le=carts.MAX_LIMIT)
 
 
 class PlaceIn(BaseModel):
@@ -64,12 +64,17 @@ def add_item(body: AddItem, db: Db, user: AnyUser) -> CartView:
 
 @router.put("/cart/items/{dish_id}")
 def set_quantity(dish_id: str, body: Quantity, db: Db, user: AnyUser) -> CartView:
-    return carts.set_quantity(db, user, dish_id, body.quantity)
+    return carts.set_quantity(db, user, dish_id, body.quantity, by_hand=True)
 
 
 @router.delete("/cart")
 def clear_cart(db: Db, user: AnyUser) -> CartView:
-    return carts.clear(db, user, forget_allergens=True)
+    return carts.clear(db, user)
+
+
+@router.delete("/cart/allergens")
+def forget_chat_allergens(db: Db, user: SessionUser) -> CartView:
+    return carts.forget_chat_allergens(db, user)
 
 
 @router.post("/cart/preview")

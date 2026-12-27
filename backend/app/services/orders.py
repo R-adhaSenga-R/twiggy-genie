@@ -7,7 +7,7 @@ from collections import Counter
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app.config import get_settings
 from app.errors import AppError
@@ -60,7 +60,10 @@ def _raise_first_issue(view: carts.CartView) -> None:
         raise AppError(first.code, " ".join(i.message for i in view.blocking_issues))
 
 
-def preview(db: Session, user: User, max_total: int | None = None) -> Preview:
+def preview(
+    db: Session, user: User, max_total: int | None = None, avoid: list[str] | None = None
+) -> Preview:
+    carts.remember_allergens(db, user, avoid)
     cart = carts.locked_cart(db, user)
     if max_total is not None and max_total != cart.max_total:
         cart.max_total = max_total
@@ -73,15 +76,14 @@ def preview(db: Session, user: User, max_total: int | None = None) -> Preview:
     confirmation = _new_confirmation(user, _fingerprint(user, cart), view.total, stage=1)
     db.add(confirmation)
     db.commit()
-    high = view.total > get_settings().high_value_limit
     return Preview(
         confirmation_id=confirmation.id,
         expires_at=confirmation.expires_at,
         cart=view,
         deliver_to=f"{user.area}, {user.city}",
-        needs_second_confirmation=high,
+        needs_second_confirmation=view.total > get_settings().high_value_limit,
         next_step="Show this preview to the user and wait for a clear yes before place_order."
-        + (" This order is large, so the user must then confirm a second time." if high else ""),
+        + "".join(f" Tell the user: {w.message}" for w in view.warnings),
     )
 
 
@@ -96,13 +98,19 @@ def place(db: Session, user: User, confirmation_id: str) -> PlaceResult:
             "CONFIRMATION_INVALID", "This confirmation id is not valid. Call preview_order first."
         )
     if confirmation.used_at is not None:
-        raise AppError("CONFIRMATION_USED", "This confirmation id has already been used.")
+        # The first answer may have been lost, so say what became of it.
+        done = db.scalar(select(Order.id).where(Order.confirmation_id == confirmation.id))
+        raise AppError(
+            "CONFIRMATION_USED",
+            "This confirmation id has already been used."
+            + (f" It created order {done}, so do not order again." if done else ""),
+        )
     if confirmation.expires_at <= _now():
         raise AppError("CONFIRMATION_EXPIRED", "This confirmation id has expired. Preview again.")
 
-    # Read the profile again so that a very recent change to diet or allergies counts.
-    db.refresh(user)
     cart = carts.locked_cart(db, user)
+    # Read the profile again, after any wait for the cart, so that a very recent change counts.
+    db.refresh(user, with_for_update={"read": True})
     view = carts.cart_view(user, cart)
     _raise_first_issue(view)
     if _fingerprint(user, cart) != confirmation.fingerprint:
@@ -143,7 +151,7 @@ def place(db: Session, user: User, confirmation_id: str) -> PlaceResult:
         ],
     )
     db.add(order)
-    carts.empty(cart, forget_allergens=True)
+    carts.empty(cart)
     db.commit()
     return PlaceResult(
         result="ORDER_CREATED", order=order_view(order), message=f"Order {order.id} is placed."
@@ -189,7 +197,7 @@ def order_view(order: Order, now: datetime | None = None) -> OrderView:
 
 def _find_order(db: Session, user: User, order_id: str | None, lock: bool = False) -> Order:
     query = select(Order).where(Order.user_id == user.id).order_by(Order.placed_at.desc()).limit(1)
-    if order_id:
+    if order_id is not None:
         query = query.where(Order.id == order_id.strip().upper())
     if lock:
         query = query.with_for_update()
@@ -199,27 +207,38 @@ def _find_order(db: Session, user: User, order_id: str | None, lock: bool = Fals
     return order
 
 
+def latest(db: Session, user: User) -> OrderView | None:
+    query = select(Order).where(Order.user_id == user.id).order_by(Order.placed_at.desc()).limit(1)
+    order = db.scalars(query).one_or_none()
+    return order_view(order) if order else None
+
+
 def track(db: Session, user: User, order_id: str | None = None) -> OrderView:
-    return order_view(_find_order(db, user, order_id))
+    return order_view(_find_order(db, user, order_id or None))
 
 
 def cancel(db: Session, user: User, order_id: str) -> OrderView:
     order = _find_order(db, user, order_id, lock=True)
-    current = order_view(order)
+    now = _now()  # one moment for the check and for the record
+    current = order_view(order, now)
     if not current.can_cancel:
         raise AppError(
             "CANNOT_CANCEL",
             f"Order {order.id} is {current.status}. Orders can be cancelled only before the "
             "restaurant starts preparing them.",
         )
-    order.cancelled_at = _now()
+    order.cancelled_at = now
     db.commit()
-    return order_view(order)
+    return order_view(order, now)
 
 
 def past_orders(db: Session, user: User, limit: int = 5) -> PastOrders:
     orders = db.scalars(
-        select(Order).where(Order.user_id == user.id).order_by(Order.placed_at.desc()).limit(50)
+        select(Order)
+        .where(Order.user_id == user.id)
+        .order_by(Order.placed_at.desc())
+        .limit(50)
+        .options(selectinload(Order.items), selectinload(Order.restaurant))
     ).all()
     counts: Counter[str] = Counter()
     for order in orders:

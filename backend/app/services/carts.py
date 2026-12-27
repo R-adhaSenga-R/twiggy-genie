@@ -2,7 +2,7 @@
 
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app.config import get_settings
 from app.domain.food import normalise_allergens, unverified_allergens
@@ -18,6 +18,9 @@ from app.services.catalogue import (
 )
 
 MAX_QUANTITY = 50
+MAX_LIMIT = 1_000_000  # rupees; the highest spending limit that makes sense
+MAX_CHAT_ALLERGENS = 50
+WITH_DISHES = selectinload(Cart.items).joinedload(CartItem.dish)
 
 
 def locked_cart(db: Session, user: User) -> Cart:
@@ -28,6 +31,7 @@ def locked_cart(db: Session, user: User) -> Cart:
     return db.scalars(
         select(Cart)
         .where(Cart.user_id == user.id)
+        .options(WITH_DISHES)
         .with_for_update()
         .execution_options(populate_existing=True)
     ).one()
@@ -98,6 +102,7 @@ def cart_view(user: User, cart: Cart) -> CartView:
         total=total,
         eta_minutes=eta,
         allergens_avoided=allergens,
+        chat_allergens=sorted({*allergens} - {*active_allergens(user, None)}),
         max_total=cart.max_total,
         blocking_issues=issues,
         warnings=warnings,
@@ -105,8 +110,21 @@ def cart_view(user: User, cart: Cart) -> CartView:
 
 
 def view(db: Session, user: User) -> CartView:
-    cart = db.get(Cart, user.id) or Cart(user_id=user.id, extra_allergens=[], items=[])
-    return cart_view(user, cart)
+    cart = db.get(Cart, user.id, options=[WITH_DISHES])
+    return cart_view(user, cart or Cart(user_id=user.id, extra_allergens=[], items=[]))
+
+
+def remember_allergens(db: Session, user: User, avoid: list[str] | None) -> None:
+    """Save an allergy mentioned in chat, so that it counts even if nobody repeats it."""
+    if new := {*normalise_allergens(avoid or [])}:
+        cart = locked_cart(db, user)
+        together = {*cart.extra_allergens, *new}
+        if len(together) > MAX_CHAT_ALLERGENS:
+            raise AppError("TOO_MANY_ALLERGIES", "Too many allergies. Send only their names.", 422)
+        if together != {*cart.extra_allergens}:
+            cart.extra_allergens = sorted(together)
+            cart.version += 1
+        db.commit()
 
 
 def _find_dish(db: Session, dish_id: str) -> Dish:
@@ -127,16 +145,8 @@ def add(
     db: Session, user: User, dish_id: str, quantity: int = 1, avoid: list[str] | None = None
 ) -> CartView:
     _check_quantity(quantity, 1)
+    remember_allergens(db, user, avoid)  # first, so it still counts if this dish is refused
     cart = locked_cart(db, user)
-
-    # Save an allergy mentioned in chat first, so it still counts if this dish is refused.
-    extra = sorted({*cart.extra_allergens, *normalise_allergens(avoid or [])})
-    if extra != cart.extra_allergens:
-        cart.extra_allergens = extra
-        cart.version += 1
-        db.commit()
-        cart = locked_cart(db, user)
-
     dish = _find_dish(db, dish_id)
     issue = dish_issue(user, dish, active_allergens(user, cart)) or restaurant_issue(
         user, dish.restaurant
@@ -162,7 +172,9 @@ def add(
     return cart_view(user, cart)
 
 
-def set_quantity(db: Session, user: User, dish_id: str, quantity: int) -> CartView:
+def set_quantity(
+    db: Session, user: User, dish_id: str, quantity: int, by_hand: bool = False
+) -> CartView:
     _check_quantity(quantity, 0)
     cart = locked_cart(db, user)
     line = next((i for i in cart.items if i.dish_id == dish_id.strip().upper()), None)
@@ -173,6 +185,10 @@ def set_quantity(db: Session, user: User, dish_id: str, quantity: int) -> CartVi
     else:
         line.quantity = quantity
     if not cart.items:
+        if by_hand:
+            # The person starts again, so the limit for that order is over. An assistant that swaps
+            # a dish also empties the cart for a moment, and there the limit must stay.
+            cart.max_total = None
         cart.restaurant_id = None
         cart.restaurant = None
     cart.version += 1
@@ -180,19 +196,26 @@ def set_quantity(db: Session, user: User, dish_id: str, quantity: int) -> CartVi
     return cart_view(user, cart)
 
 
-def empty(cart: Cart, forget_allergens: bool) -> None:
+def empty(cart: Cart) -> None:
+    """Remove the dishes and the spending limit. An allergy mentioned in chat stays in force."""
     cart.items.clear()
     cart.restaurant_id = None
     cart.restaurant = None
     cart.max_total = None
-    if forget_allergens:
-        cart.extra_allergens = []
     cart.version += 1
 
 
-def clear(db: Session, user: User, forget_allergens: bool = False) -> CartView:
-    """An assistant can clear dishes, but allergies mentioned in chat stay in force."""
+def clear(db: Session, user: User) -> CartView:
     cart = locked_cart(db, user)
-    empty(cart, forget_allergens)
+    empty(cart)
+    db.commit()
+    return cart_view(user, cart)
+
+
+def forget_chat_allergens(db: Session, user: User) -> CartView:
+    """Only the person can do this, in the web app. No assistant has a tool for it."""
+    cart = locked_cart(db, user)
+    cart.extra_allergens = []
+    cart.version += 1
     db.commit()
     return cart_view(user, cart)

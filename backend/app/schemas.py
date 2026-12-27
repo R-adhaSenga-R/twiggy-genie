@@ -54,6 +54,7 @@ class HiddenMatches(BaseModel):
     closed_restaurant: int = 0
     over_price: int = 0
     too_slow: int = 0
+    other_filters: int = Field(default=0, description="Left out by min_rating, spice or veg_only")
 
 
 class SearchResult(BaseModel):
@@ -101,6 +102,10 @@ class CartView(BaseModel):
     total: int = Field(description="Rupees; there are no extra fees")
     eta_minutes: int | None
     allergens_avoided: list[str] = Field(description="Profile allergens plus any added in chat")
+    chat_allergens: list[str] = Field(
+        default=[],
+        description="Those that came from the chat only. They also apply to later orders",
+    )
     max_total: int | None = Field(description="Spending limit the user stated for this order")
     blocking_issues: list[Issue] = Field(description="Must be fixed before the order can go ahead")
     warnings: list[Issue] = Field(description="Tell the user about each of these")

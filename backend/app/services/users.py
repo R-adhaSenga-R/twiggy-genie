@@ -3,6 +3,7 @@
 import hashlib
 import secrets
 from datetime import UTC, datetime, timedelta
+from threading import BoundedSemaphore
 from typing import Literal
 
 from argon2 import PasswordHasher
@@ -20,6 +21,8 @@ TokenKind = Literal["web", "mcp", "agent"]
 AGENT_TOKEN_MINUTES = 10
 _hasher = PasswordHasher()
 _DUMMY_HASH = _hasher.hash(secrets.token_hex(16))
+# One password check needs 64 MB on purpose. A few at a time keep a small server alive.
+_hashing = BoundedSemaphore(4)
 
 
 def _digest(token: str) -> str:
@@ -41,9 +44,13 @@ def create_user(
     is_eval: bool = False,
 ) -> User:
     lat, lng = locate(city, area)
+    password_hash = None
+    if password:
+        with _hashing:
+            password_hash = _hasher.hash(password)
     user = User(
         email=email.lower() if email else None,
-        password_hash=_hasher.hash(password) if password else None,
+        password_hash=password_hash,
         name=name,
         is_eval=is_eval,
         city=city,
@@ -66,10 +73,12 @@ def create_user(
 
 def check_password(db: Session, email: str, password: str) -> User:
     user = db.scalars(select(User).where(User.email == email.lower())).one_or_none()
+    db.commit()  # give the database connection back while this login waits for its turn
     # Always run one hash check, so response time does not reveal which emails exist.
     stored = user.password_hash if user and user.password_hash else _DUMMY_HASH
     try:
-        _hasher.verify(stored, password)
+        with _hashing:
+            _hasher.verify(stored, password)
     except VerificationError:
         user = None
     if user is None:
@@ -86,13 +95,18 @@ def issue_token(db: Session, user: User, kind: TokenKind, label: str = "") -> st
         "agent": timedelta(minutes=AGENT_TOKEN_MINUTES),
     }[kind]
     token = f"twg_{kind}_{secrets.token_urlsafe(32)}"
+    now = datetime.now(UTC)
+    # Old tokens of this user are of no use, so do not let them pile up.
+    db.execute(
+        delete(AccessToken).where(AccessToken.user_id == user.id, AccessToken.expires_at < now)
+    )
     db.add(
         AccessToken(
             user_id=user.id,
             kind=kind,
             label=label,
             token_hash=_digest(token),
-            expires_at=datetime.now(UTC) + lifetime,
+            expires_at=now + lifetime,
         )
     )
     db.commit()

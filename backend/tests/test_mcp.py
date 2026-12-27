@@ -89,6 +89,91 @@ def test_allergy_from_chat_stays_after_a_refusal_and_a_cleared_cart(base_url, ne
     asyncio.run(run())
 
 
+def test_limit_and_allergy_told_in_chat_reach_the_rules(base_url, new_token):
+    async def run():
+        async with connect(base_url, new_token()) as c:
+            await ok(c, "add_to_cart", dish_id="D0001")  # 343
+            assert "OVER_STATED_LIMIT" in await refused(c, "preview_order", max_total=300)
+            await refused(c, "add_to_cart", dish_id="D0003", avoid_allergens=["cashews"])
+            found = await ok(c, "search_restaurants", query="upma")
+            assert found["hidden"]["allergens_involved"] == ["tree_nut"]
+
+    asyncio.run(run())
+
+
+def test_allergy_told_only_to_the_search_is_remembered(base_url, new_token):
+    async def run():
+        async with connect(base_url, new_token()) as c:
+            await ok(c, "search_restaurants", query="upma", avoid_allergens=["cashews"])
+            assert "ALLERGEN_BLOCKED" in await refused(c, "add_to_cart", dish_id="D0003")
+
+    asyncio.run(run())
+
+
+def test_allergy_written_as_a_phrase_still_blocks(base_url, new_token):
+    async def run():
+        async with connect(base_url, new_token()) as c:
+            for phrase in ("tree nut allergy", "काजू"):  # D0003 contains tree nuts
+                text = await refused(c, "add_to_cart", dish_id="D0003", avoid_allergens=[phrase])
+                assert "ALLERGEN_BLOCKED" in text
+                found = await ok(c, "search_restaurants", avoid_allergens=[phrase])
+                assert found["hidden"]["allergens_involved"] == ["tree_nut"]
+
+    asyncio.run(run())
+
+
+def test_allergy_told_after_the_dish_was_added(base_url, new_token):
+    async def run():
+        async with connect(base_url, new_token()) as c:
+            await ok(c, "add_to_cart", dish_id="D0003")
+            text = await refused(c, "preview_order", avoid_allergens=["cashew allergy"])
+            assert "ALLERGEN_BLOCKED" in text
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        ("add_to_cart", {"dish_id": "D0003", "allergens": ["cashew"]}),
+        ("preview_order", {"max_price": 50}),
+    ],
+)
+def test_unknown_arguments_are_refused_and_not_ignored(base_url, new_token, tool, args):
+    async def run():
+        async with connect(base_url, new_token()) as c:
+            assert "UNKNOWN_ARGUMENT" in await refused(c, tool, **args)
+            assert (await ok(c, "view_cart"))["items"] == []
+
+    asyncio.run(run())
+
+
+def test_cancel_needs_to_know_which_order(base_url, new_token):
+    async def run():
+        async with connect(base_url, new_token()) as c:
+            await ok(c, "add_to_cart", dish_id="D0001")
+            preview = await ok(c, "preview_order")
+            await ok(c, "place_order", confirmation_id=preview["confirmation_id"])
+            await refused(c, "cancel_order", order_id="")
+            assert (await ok(c, "track_order", order_id=""))["status"] == "PLACED"
+
+    asyncio.run(run())
+
+
+def test_the_number_of_allergies_has_a_limit(base_url, new_token):
+    async def run():
+        async with connect(base_url, new_token()) as c:
+            await refused(c, "search_restaurants", avoid_allergens=[f"thing{i}" for i in range(21)])
+            for start in ("a", "b"):
+                names = [f"{start}thing{chr(97 + i)}" for i in range(20)]
+                await ok(c, "search_restaurants", avoid_allergens=names)
+            names = [f"cthing{chr(97 + i)}" for i in range(20)]
+            text = await refused(c, "search_restaurants", avoid_allergens=names)
+            assert "TOO_MANY_ALLERGIES" in text
+
+    asyncio.run(run())
+
+
 def test_tokens_keep_users_apart(base_url, new_token):
     async def run():
         async with connect(base_url, new_token()) as a, connect(base_url, new_token()) as b:

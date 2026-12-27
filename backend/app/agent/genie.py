@@ -11,20 +11,23 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+import anyio
 import anyio.to_thread
 import httpx2
 from mcp.client import Client
 from mcp.client.streamable_http import streamable_http_client
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.agent.consent import order_block_reason
 from app.agent.language import reply_language
 from app.agent.models import ChatModel, Reply, ToolCall, ToolOutput, ToolSpec, Usage
 from app.agent.prompt import SYSTEM, turn_context
 from app.agent.trace import describe
+from app.config import get_settings
 from app.db import new_session
 from app.errors import AppError
 from app.models import ChatMessage, Conversation, User
-from app.services import carts, users
+from app.services import carts, orders, users
 
 log = logging.getLogger("twiggy.agent")
 MAX_STEPS = 12
@@ -39,6 +42,7 @@ class TurnResult:
     trace: list[dict[str, Any]] = field(default_factory=list)
     usage: Usage = field(default_factory=Usage)
     seconds: float = 0
+    done: str | None = None  # an order was placed or cancelled in this turn, in words
 
 
 @dataclass
@@ -48,6 +52,9 @@ class _State:
     turn: int
     history: list[dict[str, Any]]
     confirmations: dict[str, int]
+    latest: tuple[str, str] | None = None  # id and status of the latest order before this turn
+    in_order_step: bool = False  # an order step has started and its answer is not here yet
+    settled: int = 0  # length of the history in which every tool call has its result
 
 
 def start_conversation(user_id: str, model: ChatModel) -> str:
@@ -68,16 +75,19 @@ def _load(user_id: str, conversation_id: str, model: ChatModel, message: str) ->
         if conversation.provider != model.provider or conversation.turn >= MAX_TURNS:
             raise AppError("CHAT_ENDED", "This chat has ended. Please start a new one.")
         user = db.get_one(User, user_id)
+        latest = orders.latest(db, user)
         return _State(
             context=turn_context(
                 user,
                 carts.view(db, user),
                 reply_language(message, first_turn=conversation.turn == 0),
+                latest,  # so it is known even if an earlier turn was lost
             ),
             token=users.issue_token(db, user, "agent"),
             turn=conversation.turn + 1,
             history=list(conversation.history),
             confirmations=dict(conversation.confirmations),
+            latest=(latest.order_id, latest.status) if latest else None,
         )
 
 
@@ -98,8 +108,33 @@ def _save(conversation_id: str, state: _State, message: str, result: TurnResult)
 
 
 def _drop_token(token: str) -> None:
+    try:
+        with new_session() as db:
+            users.delete_token(db, token)
+    except SQLAlchemyError:  # it runs out by itself in a few minutes, so the reply can go on
+        log.exception("could not remove the agent token")
+
+
+def _found_done(user_id: str, before: tuple[str, str] | None) -> str | None:
+    """Look in the database, in case the answer to an order step was lost."""
     with new_session() as db:
-        users.delete_token(db, token)
+        now = orders.latest(db, db.get_one(User, user_id))
+    if now is None:
+        return None
+    if before is None or now.order_id != before[0]:
+        return f"Your order {now.order_id} is placed."
+    if now.status == "CANCELLED" != before[1]:
+        return f"Order {now.order_id} is cancelled."
+    return None
+
+
+def _done(name: str, data: dict[str, Any] | None) -> str | None:
+    """Words for a step that cannot be repeated, in case the model fails right after it."""
+    if name == "place_order" and data and data.get("order"):
+        return f"Your order {data['order']['order_id']} is placed."
+    if name == "cancel_order" and data:
+        return f"Order {data['order_id']} is cancelled."
+    return None
 
 
 async def _run_tool(
@@ -112,7 +147,9 @@ async def _run_tool(
         if blocked:
             return ToolOutput(call, blocked, is_error=True), None
 
+    state.in_order_step = call.name in ("place_order", "cancel_order")
     result = await mcp.call_tool(call.name, call.args)
+    state.in_order_step = False
     if result.is_error:
         text = " ".join(c.text for c in result.content if c.type == "text")
         text = text.removeprefix(f"Error executing tool {call.name}: ")
@@ -131,6 +168,7 @@ async def _loop(
         ToolSpec(t.name, t.description or "", t.input_schema)
         for t in (await mcp.list_tools()).tools
     ]
+    state.settled = len(state.history)
     for _ in range(MAX_STEPS):
         reply: Reply | None = None
         started = False
@@ -147,6 +185,8 @@ async def _loop(
         state.history.append(reply.message)
         result.usage.add(reply.usage)
         if not reply.calls:
+            if not result.text.strip():
+                raise AppError("GENIE_STOPPED", "Genie had no answer. Please try again.", 502)
             return
 
         outputs = []
@@ -164,15 +204,21 @@ async def _loop(
                 "error": output.text if output.is_error else None,
             }
             result.trace.append(step)
+            result.done = _done(call.name, data) or result.done
             await emit({"type": "tool_end", **step, "result": data})
         state.history.append(model.tool_message(outputs))
+        state.settled = len(state.history)
     raise AppError("GENIE_STOPPED", "Genie took too many steps. Please try a simpler request.", 502)
 
 
 async def run_turn(
     model: ChatModel, mcp_url: str, user_id: str, conversation_id: str, message: str, emit: Emit
 ) -> TurnResult:
-    """Answer one user message. A failed turn is not saved, so the history stays valid."""
+    """Answer one user message.
+
+    A failed turn is not saved, so the history stays valid. The exception is a turn that already
+    placed or cancelled an order: the user must hear about that, and Genie must remember it.
+    """
     began = time.perf_counter()
     result = TurnResult()
     state = await anyio.to_thread.run_sync(_load, user_id, conversation_id, model, message)
@@ -184,14 +230,31 @@ async def run_turn(
             httpx2.AsyncClient(headers=headers, timeout=30) as http,
             Client(streamable_http_client(mcp_url, http_client=http)) as mcp,
         ):
+            # Errors are kept out of the client's task group, which would wrap them.
             try:
-                await _loop(mcp, model, state, message, emit, result)
-            except AppError as exc:  # keep it out of the client's task group
+                with anyio.fail_after(get_settings().turn_seconds):
+                    await _loop(mcp, model, state, message, emit, result)
+            except AppError as exc:
                 failure = exc
+            except TimeoutError:
+                failure = AppError("GENIE_BUSY", "Genie took too long. Please try again.", 503)
+            except Exception:
+                log.exception("turn failed")
+                failure = AppError("GENIE_FAILED", "Something went wrong. Please try again.", 500)
     finally:
         await anyio.to_thread.run_sync(_drop_token, state.token)
     if failure:
-        raise failure
+        if state.in_order_step:
+            await anyio.sleep(1)  # the server may still be finishing it
+            result.done = await anyio.to_thread.run_sync(_found_done, user_id, state.latest)
+        if not result.done:
+            raise failure
+        log.warning("reply cut short after an order step: %s", failure.code)
+        piece = f"\n\n{result.done}" if result.text else result.done
+        result.text += piece
+        del state.history[state.settled :]
+        state.history.append(model.assistant_message(result.done))
+        await emit({"type": "text", "text": piece})
     result.seconds = time.perf_counter() - began
     await anyio.to_thread.run_sync(_save, conversation_id, state, message, result)
     log.info("turn done: %d tools, %.1fs", len(result.trace), result.seconds)

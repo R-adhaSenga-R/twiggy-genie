@@ -87,6 +87,57 @@ def test_claude_never_returns_calls_from_a_cut_off_reply(stop):
         collect(claude(claude_body(stop), []), [{"role": "user", "content": "hi"}])
 
 
+@pytest.mark.parametrize("error", ["overloaded_error", "api_error"])
+def test_claude_overload_in_the_middle_of_a_reply_means_busy(error):
+    event = {"type": "error", "error": {"type": error, "message": "x"}}
+    start = claude_body().split("event: content_block_stop")[0]
+    body = f"{start}event: error\ndata: {json.dumps(event)}\n\n"
+    with pytest.raises(AppError) as caught:
+        collect(claude(body, []), [{"role": "user", "content": "hi"}])
+    assert caught.value.code == "GENIE_BUSY"
+
+
+@pytest.mark.parametrize("error", [httpx2.ReadTimeout, httpx2.ConnectError, httpx2.ReadError])
+def test_gemini_network_trouble_means_busy(error):
+    def fail(request):
+        raise error("no answer", request=request)
+
+    model = GeminiModel("gemini-3.8-flash", "test")
+    model._client = genai.Client(
+        api_key="test",
+        http_options=g.HttpOptions(async_client_args={"transport": httpx2.MockTransport(fail)}),
+    )
+    with pytest.raises(AppError) as caught:
+        collect(model, [model.user_message("hi")])
+    assert caught.value.code == "GENIE_BUSY"
+
+
+def test_a_used_up_quota_means_busy():
+    def refuse(request):
+        error = {"code": 429, "message": "quota", "status": "RESOURCE_EXHAUSTED"}
+        return httpx2.Response(429, json={"type": "error", "error": error})
+
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(refuse))
+    claude_model, gemini_model = ClaudeModel("m", "test"), GeminiModel("m", "test")
+    claude_model._client = anthropic.AsyncAnthropic(
+        api_key="test", max_retries=0, http_client=client
+    )
+    gemini_model._client = genai.Client(
+        api_key="test",
+        http_options=g.HttpOptions(async_client_args={"transport": httpx2.MockTransport(refuse)}),
+    )
+    for model in (claude_model, gemini_model):
+        with pytest.raises(AppError) as caught:
+            collect(model, [model.user_message("hi")])
+        assert caught.value.code == "GENIE_BUSY"
+
+
+def test_replies_written_by_code_fit_each_history():
+    claude_model, gemini_model = ClaudeModel("m", "test"), GeminiModel("m", "test")
+    assert claude_model.assistant_message("Done")["role"] == "assistant"
+    assert gemini_model.assistant_message("Done") == {"role": "model", "parts": [{"text": "Done"}]}
+
+
 def test_gemini_round_trip_keeps_signatures():
     seen = []
     signature = base64.b64encode(b"\x00\xffsig").decode()
