@@ -73,6 +73,7 @@ export interface Cart {
   total: number;
   eta_minutes: number | null;
   allergens_avoided: string[];
+  chat_allergens: string[];
   max_total: number | null;
   blocking_issues: Issue[];
   warnings: Issue[];
@@ -140,6 +141,12 @@ export class ApiError extends Error {
   }
 }
 
+let signedOut: (byChoice: boolean) => void = () => {};
+/** Runs when the session is over, whichever part of the page finds out first. */
+export function onSignedOut(run: (byChoice: boolean) => void) {
+  signedOut = run;
+}
+
 async function toError(response: Response): Promise<ApiError> {
   const body = await response.json().catch(() => null);
   if (body?.error) return new ApiError(body.error.code, body.error.message, response.status);
@@ -160,7 +167,11 @@ async function send(path: string, method: string, body?: unknown, signal?: Abort
     if (error.name === "AbortError") throw error;
     throw new ApiError("OFFLINE", "Twiggy cannot be reached. Check your connection.", 0);
   });
-  if (!response.ok) throw await toError(response);
+  if (!response.ok) {
+    const error = await toError(response);
+    if (error.code === "NOT_SIGNED_IN") signedOut(path === "/auth/logout");
+    throw error;
+  }
   return response;
 }
 
@@ -176,7 +187,7 @@ export const api = {
     call<Me>("/auth/signup", "POST", body),
   logIn: (email: string, password: string) =>
     call<Me>("/auth/login", "POST", { email, password }),
-  logOut: () => call<void>("/auth/logout", "POST"),
+  logOut: () => call<void>("/auth/logout", "POST").then(() => signedOut(true)),
   saveProfile: (profile: Profile) => call<Me>("/me", "PUT", profile),
   tokens: () => call<McpToken[]>("/tokens"),
   createToken: (label: string) => call<{ token: string }>("/tokens", "POST", { label }),
@@ -193,7 +204,9 @@ export const api = {
   setQuantity: (dishId: string, quantity: number) =>
     call<Cart>(`/cart/items/${dishId}`, "PUT", { quantity }),
   clearCart: () => call<Cart>("/cart", "DELETE"),
-  preview: () => call<Preview>("/cart/preview", "POST", {}),
+  forgetChatAllergens: () => call<Cart>("/cart/allergens", "DELETE"),
+  /** A new limit replaces the one that the user told Genie. */
+  preview: (newLimit?: number) => call<Preview>("/cart/preview", "POST", { max_total: newLimit }),
   place: (confirmation_id: string) =>
     call<PlaceResult>("/orders", "POST", { confirmation_id }),
   orders: () => call<{ orders: Order[] }>("/orders"),
@@ -210,14 +223,19 @@ export const api = {
     const response = await send("/chat", "POST", { message, conversation_id: conversationId });
     const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
     let buffer = "";
+    let finished = false;
     for (;;) {
       const { done, value } = await reader.read();
-      if (done) return;
+      if (done && finished) return;
+      if (done) throw new Error("The stream ended early");
       buffer += value;
       const blocks = buffer.split("\n\n");
       buffer = blocks.pop()!;
       for (const block of blocks) {
-        if (block.startsWith("data: ")) onEvent(JSON.parse(block.slice(6)) as ChatEvent);
+        if (!block.startsWith("data: ")) continue;
+        const event = JSON.parse(block.slice(6)) as ChatEvent;
+        finished = event.type === "done" || event.type === "error";
+        onEvent(event);
       }
     }
   },

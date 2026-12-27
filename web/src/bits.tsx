@@ -1,5 +1,5 @@
 // Small shared pieces.
-import { Fragment, type ReactNode, useEffect, useRef } from "react";
+import { Fragment, type ReactNode, useEffect, useLayoutEffect, useRef } from "react";
 import type { Dish, Issue } from "./api";
 
 export const rupees = (n: number) => `₹${n.toLocaleString("en-IN")}`;
@@ -80,13 +80,45 @@ export function RichText({ text }: { text: string }) {
     });
 }
 
+const layer = () => (history.state as { layer?: number } | null)?.layer ?? 0;
+
+/** The Back button closes what was opened last, instead of leaving the site. */
+export function useBackToClose(open: boolean, close: () => void) {
+  const latest = useRef(close);
+  const leaving = useRef(0);
+  useEffect(() => {
+    latest.current = close;
+  });
+  useEffect(() => {
+    if (!open) return;
+    if (leaving.current) {
+      clearTimeout(leaving.current); // opened again at once, so the history entry is still there
+      leaving.current = 0;
+    } else history.pushState({ layer: layer() + 1 }, "");
+    const mine = layer();
+    const onBack = () => layer() < mine && latest.current();
+    addEventListener("popstate", onBack);
+    return () => {
+      removeEventListener("popstate", onBack);
+      // Closed with a button: remove the history entry as well.
+      leaving.current = window.setTimeout(() => {
+        leaving.current = 0;
+        if (layer() >= mine) history.back();
+      });
+    };
+  }, [open]);
+}
+
 export function Dialog({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    ref.current?.showModal();
+  useLayoutEffect(() => {
+    const dialog = ref.current!;
+    dialog.showModal();
+    return () => dialog.close(); // gives the focus back to the button that opened it
   }, []);
+  useBackToClose(true, () => ref.current?.close());
   return (
-    <dialog ref={ref} onClose={onClose} aria-label={title}>
+    <dialog ref={ref} onClose={() => !ref.current?.open && onClose()} aria-label={title}>
       <header>
         <h2>{title}</h2>
         <button className="quiet" onClick={() => ref.current?.close()}>

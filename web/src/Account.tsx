@@ -25,8 +25,15 @@ function ProfileFields({ value, options, onChange }: { value: Profile; options: 
   const set = (part: Partial<Profile>) => onChange({ ...value, ...part });
   const toggle = (name: string) =>
     set({ allergens: value.allergens.includes(name) ? value.allergens.filter((a) => a !== name) : [...value.allergens, name] });
-  // Keep allergies the form does not list, such as "fish", so that saving never drops them.
-  const allergens = [...new Set([...options.allergens, ...value.allergens])];
+  // Allergies that the form does not list, such as "fish". They stay visible after an untick.
+  const [others, setOthers] = useState(() => value.allergens.filter((a) => !options.allergens.includes(a)));
+  const [draft, setDraft] = useState("");
+  const addOthers = () => {
+    const names = draft.split(",").map((a) => a.trim().toLowerCase()).filter(Boolean);
+    setOthers([...new Set([...others, ...names])]);
+    set({ allergens: [...new Set([...value.allergens, ...names])] });
+    setDraft("");
+  };
   return (
     <>
       <div className="row">
@@ -65,13 +72,32 @@ function ProfileFields({ value, options, onChange }: { value: Profile; options: 
       <fieldset>
         <legend>Any allergies? We block these everywhere.</legend>
         <div className="choices">
-          {allergens.map((name) => (
+          {[...options.allergens, ...others].map((name) => (
             <label key={name} className="choice">
               <input type="checkbox" checked={value.allergens.includes(name)} onChange={() => toggle(name)} />
               {words(name)}
             </label>
           ))}
         </div>
+        <div className="other">
+          <input
+            value={draft}
+            maxLength={40}
+            placeholder="Another one, such as fish or sesame"
+            aria-label="Another allergy"
+            onChange={(e) => setDraft(e.target.value)}
+            onBlur={() => draft.trim() && addOthers()}
+            onKeyDown={(e) => {
+              if (e.key !== "Enter") return;
+              e.preventDefault(); // add the allergy, do not send the form
+              if (draft.trim()) addOthers();
+            }}
+          />
+          <button type="button" className="secondary" disabled={!draft.trim()} onClick={addOthers}>
+            Add
+          </button>
+        </div>
+        {others.length > 0 && <small>We have no ingredient data for some of these. We match them by dish name, so please check with the restaurant.</small>}
       </fieldset>
       <label>
         Usual budget for one order, in rupees (optional)
@@ -87,9 +113,9 @@ function ProfileFields({ value, options, onChange }: { value: Profile; options: 
   );
 }
 
-export function SignIn({ onDone }: { onDone: (me: Me) => void }) {
+export function SignIn({ ended, onDone }: { ended: boolean; onDone: (me: Me) => void }) {
   const { options, error: loadError } = useOptions();
-  const [isNew, setIsNew] = useState(true);
+  const [isNew, setIsNew] = useState(!ended);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -123,6 +149,7 @@ export function SignIn({ onDone }: { onDone: (me: Me) => void }) {
       </section>
       <form onSubmit={submit}>
         <h2>{isNew ? "Create your account" : "Welcome back"}</h2>
+        {ended && !isNew && <p className="notice warn">Your session has ended. Please log in again.</p>}
         {isNew && (
           <label>
             Name
@@ -215,11 +242,12 @@ function Assistants() {
   );
 }
 
-export function ProfileDialog({ me, onSaved, onClose, onSignedOut }: { me: Me; onSaved: (me: Me) => void; onClose: () => void; onSignedOut: () => void }) {
-  const { options } = useOptions();
+export function ProfileDialog({ me, onSaved, onClose }: { me: Me; onSaved: (me: Me) => void; onClose: () => void }) {
+  const { options, error: loadError } = useOptions();
   const { email, name, ...initial } = me;
   const [profile, setProfile] = useState<Profile>(initial);
   const [error, setError] = useState("");
+  const [logOutError, setLogOutError] = useState("");
 
   async function save(event: FormEvent) {
     event.preventDefault();
@@ -237,12 +265,14 @@ export function ProfileDialog({ me, onSaved, onClose, onSignedOut }: { me: Me; o
       {options && (
         <form onSubmit={save}>
           <ProfileFields value={profile} options={options} onChange={setProfile} />
-          {error && <p className="notice bad">{error}</p>}
+          {error && <p className="notice bad" role="alert">{error}</p>}
           <button className="primary">Save profile</button>
         </form>
       )}
+      {loadError && <p className="notice bad" role="alert">{loadError}</p>}
       <Assistants />
-      <button className="quiet" onClick={() => void api.logOut().then(onSignedOut, onSignedOut)}>
+      {logOutError && <p className="notice bad" role="alert">You are still logged in. {logOutError}</p>}
+      <button className="quiet" onClick={() => void api.logOut().catch((e: Error) => setLogOutError(e.message))}>
         Log out
       </button>
     </Dialog>

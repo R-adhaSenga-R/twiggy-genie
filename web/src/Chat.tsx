@@ -2,13 +2,15 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { api, ApiError, type Cart, type Dish, type Me, type PlaceResult, type Preview, type SearchResult, type Step } from "./api";
 import { DishFacts, RichText, rupees, VegMark } from "./bits";
+import type { Pending } from "./Panel";
 
 interface GenieEntry {
   kind: "genie";
   text: string;
   steps: (Step | { id: string; name: string; running: true })[];
   dishes: Dish[];
-  ask: { total: number; eta: number | null; second: boolean } | null;
+  /** The confirmation id that Genie asked about in this reply. */
+  ask: string | null;
 }
 type Entry = { kind: "user" | "note" | "error"; text: string } | GenieEntry;
 
@@ -58,15 +60,18 @@ function Steps({ entry }: { entry: GenieEntry }) {
 export interface ChatProps {
   me: Me;
   cart: Cart | null;
+  pending: Pending | null;
   notes: string[];
+  open: boolean;
   onResult: (tool: string, result: unknown) => void;
   onTurnEnd: () => void;
+  onCutOff: () => void;
   onAdd: (dish: Dish) => Promise<void>;
   onOpenCart: () => void;
   onClose: () => void;
 }
 
-export function Chat({ me, cart, notes, onResult, onTurnEnd, onAdd, onOpenCart, onClose }: ChatProps) {
+export function Chat({ me, cart, pending, notes, open, onResult, onTurnEnd, onCutOff, onAdd, onOpenCart, onClose }: ChatProps) {
   const [entries, setEntries] = useState<Entry[]>([]);
   const [conversation, setConversation] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
@@ -77,7 +82,7 @@ export function Chat({ me, cart, notes, onResult, onTurnEnd, onAdd, onOpenCart, 
   useEffect(() => {
     api.history().then(
       ({ conversation_id, messages }) => {
-        setConversation(conversation_id);
+        setConversation((now) => now ?? conversation_id); // a message may already be on its way
         setEntries((now) => [
           ...messages.map((m): Entry => (m.role === "user" ? { kind: "user", text: m.text } : { kind: "genie", text: m.text, steps: m.trace, dishes: [], ask: null })),
           ...now,
@@ -95,7 +100,7 @@ export function Chat({ me, cart, notes, onResult, onTurnEnd, onAdd, onOpenCart, 
 
   useEffect(() => {
     end.current?.scrollIntoView({ block: "end" });
-  }, [entries]);
+  }, [entries, open]);
 
   /** Change the reply that is being written. */
   const update = (change: (entry: GenieEntry) => GenieEntry) =>
@@ -110,6 +115,7 @@ export function Chat({ me, cart, notes, onResult, onTurnEnd, onAdd, onOpenCart, 
     setDraft("");
     setEntries((now) => [...now, { kind: "user", text: message }, { kind: "genie", text: "", steps: [], dishes: [], ask: null }]);
     const fail = (text: string) => setEntries((now) => [...now, { kind: "error", text }]);
+    const giveBack = () => setDraft((now) => now || message); // so nothing has to be typed again
     try {
       await api.chat(message, conversation, (event) => {
         if (event.type === "start") setConversation(event.conversation_id);
@@ -122,20 +128,25 @@ export function Chat({ me, cart, notes, onResult, onTurnEnd, onAdd, onOpenCart, 
             const next = { ...e, steps: e.steps.map((s) => (s.id === step.id ? step : s)) };
             if (!step.ok) return next;
             if (step.name === "search_restaurants") next.dishes = (result as SearchResult).results.flatMap((r) => r.dishes.slice(0, 1)).slice(0, 3);
-            if (step.name === "preview_order") {
-              const { cart: c } = result as Preview;
-              next.ask = { total: c.total, eta: c.eta_minutes, second: false };
-            }
-            if (step.name === "place_order") next.ask = (result as PlaceResult).result === "SECOND_CONFIRMATION_REQUIRED" ? { total: 0, eta: null, second: true } : null;
+            if (step.name === "preview_order") next.ask = (result as Preview).confirmation_id;
+            if (step.name === "place_order") next.ask = (result as PlaceResult).confirmation_id;
             return next;
           });
         } else if (event.type === "error") {
           fail(event.message);
+          giveBack();
           if (event.code === "CHAT_ENDED" || event.code === "CHAT_NOT_FOUND") setConversation(null);
         }
       });
     } catch (e) {
-      fail(e instanceof ApiError ? e.message : "The connection was lost. Please try again.");
+      if (e instanceof ApiError && e.status > 0) {
+        fail(e.message);
+        giveBack();
+      } else {
+        // The server may still finish this turn, and even place the order.
+        fail("The connection was lost. Check your cart and orders before you try again.");
+        onCutOff();
+      }
     } finally {
       // Drop a reply that never started, so no empty bubble is left behind.
       setEntries((now) => now.filter((e) => e.kind !== "genie" || e.text || e.steps.length));
@@ -150,7 +161,8 @@ export function Chat({ me, cart, notes, onResult, onTurnEnd, onAdd, onOpenCart, 
   }
 
   const count = cart?.items.reduce((n, i) => n + i.quantity, 0) ?? 0;
-  const last = entries.at(-1);
+  // Order updates can arrive at any time. They do not end the talk about the next order.
+  const last = entries.findLast((e) => e.kind !== "note");
   return (
     <section className="chat" aria-label="Chat with Genie">
       <header>
@@ -199,15 +211,16 @@ export function Chat({ me, cart, notes, onResult, onTurnEnd, onAdd, onOpenCart, 
                   ))}
                 </ul>
               )}
-              {live && entry.ask && count > 0 && (
+              {/* Only while this confirmation is the current one: any change to the cart ends it. */}
+              {live && cart && entry.ask && entry.ask === pending?.confirmationId && (
                 <div className="ask">
                   <p>
-                    {entry.ask.second
-                      ? "This is a large order, so please confirm once more."
-                      : `${rupees(entry.ask.total)}${entry.ask.eta ? `, about ${entry.ask.eta} min` : ""}`}
+                    {pending.second
+                      ? `${rupees(cart.total)} is a large order, so please confirm once more.`
+                      : `${rupees(cart.total)}${cart.eta_minutes ? `, about ${cart.eta_minutes} min` : ""}`}
                   </p>
-                  <button className="primary" onClick={() => void send(entry.ask!.second ? "Yes, confirm the large order" : "Yes, place the order")}>
-                    {entry.ask.second ? "Yes, I am sure" : "Yes, place order"}
+                  <button className="primary" onClick={() => void send(pending.second ? "Yes, confirm the large order" : "Yes, place the order")}>
+                    {pending.second ? "Yes, I am sure" : "Yes, place order"}
                   </button>
                 </div>
               )}

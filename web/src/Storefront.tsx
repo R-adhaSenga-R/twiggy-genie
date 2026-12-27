@@ -1,7 +1,7 @@
 // Restaurant list, filters and menus.
-import { useDeferredValue, useEffect, useState } from "react";
+import { useDeferredValue, useEffect, useRef, useState } from "react";
 import { api, type Dish, type Me, type Menu, type MenuDish, type SearchResult } from "./api";
-import { DishFacts, rupees, VegMark, words } from "./bits";
+import { DishFacts, rupees, useBackToClose, VegMark, words } from "./bits";
 
 const CUISINES = ["South Indian", "North Indian", "Biryani", "Chinese", "Street Food", "Seafood", "Healthy", "Desserts"];
 const QUICK = [
@@ -41,12 +41,15 @@ function DishRow({ dish, onAdd }: { dish: Dish | MenuDish; onAdd: Add }) {
   );
 }
 
-function MenuView({ id, me, onBack, onAdd }: { id: string; me: Me; onBack: () => void; onAdd: Add }) {
+function MenuView({ id, me, avoided, onBack, onAdd }: { id: string; me: Me; avoided: string; onBack: () => void; onAdd: Add }) {
   const [menu, setMenu] = useState<Menu | null>(null);
   const [error, setError] = useState("");
   useEffect(() => {
     api.menu(id).then(setMenu, (e: Error) => setError(e.message));
-  }, [id, me]);
+  }, [id, me, avoided]);
+  const name = menu?.restaurant.name;
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => heading.current?.focus(), [name]); // the button that opened the menu is gone
   const safe = menu?.dishes.filter((d) => d.can_order) ?? [];
   const blocked = menu?.dishes.filter((d) => !d.can_order) ?? [];
   return (
@@ -57,7 +60,9 @@ function MenuView({ id, me, onBack, onAdd }: { id: string; me: Me; onBack: () =>
       {error && <p className="notice bad">{error}</p>}
       {menu && (
         <>
-          <h1>{menu.restaurant.name}</h1>
+          <h1 ref={heading} tabIndex={-1}>
+            {name}
+          </h1>
           <p className="muted">
             {menu.restaurant.cuisine} · ★ {menu.restaurant.rating} · Hours {menu.restaurant.open_hours}
           </p>
@@ -82,7 +87,8 @@ function MenuView({ id, me, onBack, onAdd }: { id: string; me: Me; onBack: () =>
   );
 }
 
-export function Storefront({ me, onAdd }: { me: Me; onAdd: Add }) {
+/** `avoided` lists the allergies in force. It changes when the user tells Genie about one. */
+export function Storefront({ me, avoided, onAdd }: { me: Me; avoided: string; onAdd: Add }) {
   const [text, setText] = useState("");
   const [cuisine, setCuisine] = useState("");
   const [quick, setQuick] = useState<string[]>([]);
@@ -107,14 +113,20 @@ export function Storefront({ me, onAdd }: { me: Me; onAdd: Add }) {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [query, cuisine, quick, me]);
+  }, [query, cuisine, quick, me, avoided]);
 
-  if (open) return <MenuView id={open} me={me} onBack={() => setOpen(null)} onAdd={onAdd} />;
+  const heading = useRef<HTMLHeadingElement>(null);
+  const back = () => {
+    setOpen(null);
+    requestAnimationFrame(() => heading.current?.focus());
+  };
+  useBackToClose(open !== null, back);
+  if (open) return <MenuView id={open} me={me} avoided={avoided} onBack={back} onAdd={onAdd} />;
 
   const hidden = result?.hidden;
   return (
     <section>
-      <h1>Open near {me.area === "City centre" ? me.city : me.area}</h1>
+      <h1 ref={heading} tabIndex={-1}>Open near {me.area === "City centre" ? me.city : me.area}</h1>
       <div className="filters">
         <input type="search" placeholder="Search dishes or restaurants" aria-label="Search dishes or restaurants" value={text} onChange={(e) => setText(e.target.value)} />
         <select aria-label="Cuisine" value={cuisine} onChange={(e) => setCuisine(e.target.value)}>

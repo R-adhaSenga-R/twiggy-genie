@@ -1,13 +1,14 @@
 // The live panel: cart, then confirmation, then tracking.
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type Cart, type Order, type OrderStatus } from "./api";
 import { Issues, rupees, VegMark, words } from "./bits";
 
 export interface Pending {
   confirmationId: string;
-  deliverTo: string;
   second: boolean;
 }
+
+export const finished = (o: Order) => o.status === "DELIVERED" || o.status === "CANCELLED";
 
 export const STATUS_TEXT: Record<OrderStatus, string> = {
   PLACED: "Order placed",
@@ -21,7 +22,7 @@ const JOURNEY: OrderStatus[] = ["PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELI
 const clock = (at: string) => new Date(at).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" });
 
 function Tracking({ order, onCancel, onDismiss }: { order: Order; onCancel: () => void; onDismiss: () => void }) {
-  const over = order.status === "DELIVERED" || order.status === "CANCELLED";
+  const over = finished(order);
   const steps = order.status === "CANCELLED" ? order.history.map((h) => h.status) : JOURNEY;
   return (
     <section className="tracking" aria-live="polite">
@@ -54,23 +55,32 @@ function Tracking({ order, onCancel, onDismiss }: { order: Order; onCancel: () =
   );
 }
 
-function PastOrders({ latest }: { latest: string | undefined }) {
+function Orders({ latest, onTrack }: { latest: string; onTrack: (order: Order) => void }) {
   const [orders, setOrders] = useState<Order[]>([]);
-  useEffect(() => {
-    api.orders().then((r) => setOrders(r.orders), () => {});
-  }, [latest]);
+  const load = useCallback(() => void api.orders().then((r) => setOrders(r.orders), () => {}), []);
+  useEffect(load, [load, latest]);
   if (!orders.length) return null;
   return (
-    <details className="past">
-      <summary>Past orders</summary>
+    <details className="past" onToggle={(e) => e.currentTarget.open && load()}>
+      <summary>Your orders</summary>
       <ul>
         {orders.map((o) => (
           <li key={o.order_id}>
             <span>
               {o.restaurant}
               <small>{o.items.map((i) => `${i.quantity} × ${i.name}`).join(", ")}</small>
+              <small>
+                {STATUS_TEXT[o.status]} · {new Date(o.placed_at).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}
+              </small>
             </span>
-            <strong>{rupees(o.total)}</strong>
+            <span className="end">
+              <strong>{rupees(o.total)}</strong>
+              {!finished(o) && (
+                <button className="small" aria-label={`Track the order from ${o.restaurant}`} onClick={() => onTrack(o)}>
+                  Track
+                </button>
+              )}
+            </span>
           </li>
         ))}
       </ul>
@@ -79,15 +89,20 @@ function PastOrders({ latest }: { latest: string | undefined }) {
 }
 
 export interface PanelProps {
+  address: string;
+  area: string;
   cart: Cart | null;
   pending: Pending | null;
   order: Order | null;
   busy: boolean;
   onQuantity: (dishId: string, quantity: number) => void;
   onClear: () => void;
-  onReview: () => void;
+  onStopChecking: () => void;
+  onReview: (newLimit?: number) => void;
   onConfirm: () => void;
   onBack: () => void;
+  onProfile: () => void;
+  onTrack: (order: Order) => void;
   onCancel: () => void;
   onDismiss: () => void;
   onClose: () => void;
@@ -96,13 +111,30 @@ export interface PanelProps {
 export function Panel(p: PanelProps) {
   const { cart, pending, order } = p;
   const empty = !cart?.items.length;
+  const blocked = cart?.blocking_issues ?? [];
+  const onlyLimit = blocked.length === 1 && blocked[0]?.code === "OVER_STATED_LIMIT";
+
+  // The button that was pressed disappears, so move the focus to the heading of what replaced it.
+  // Not when Genie opens the review: the user may be typing in the chat.
+  const heading = useRef<HTMLHeadingElement>(null);
+  const pressed = useRef(false);
+  const press = (work: () => void) => () => {
+    pressed.current = true;
+    work();
+  };
+  useEffect(() => {
+    if (p.busy || !pressed.current) return;
+    pressed.current = false;
+    heading.current?.focus();
+  }, [pending, p.busy]);
+
   return (
     <aside id="panel" tabIndex={-1} className="panel" aria-label="Cart and orders">
       <button className="quiet only-small close" onClick={p.onClose}>
         Close
       </button>
       {order && <Tracking order={order} onCancel={p.onCancel} onDismiss={p.onDismiss} />}
-      {empty && !order && (
+      {cart && empty && !order && (
         <div className="empty">
           <h2>Your cart is empty</h2>
           <p>Add a dish, or tell Genie what you feel like.</p>
@@ -110,7 +142,9 @@ export function Panel(p: PanelProps) {
       )}
       {!empty && (
         <section className="cart">
-          <h2>{pending ? "Check your order" : "Your cart"}</h2>
+          <h2 ref={heading} tabIndex={-1}>
+            {pending ? "Check your order" : "Your cart"}
+          </h2>
           <p className="muted">
             {cart.restaurant?.name}
             {cart.eta_minutes && ` · about ${cart.eta_minutes} min`}
@@ -140,25 +174,41 @@ export function Panel(p: PanelProps) {
           <p className="total">
             Total <strong>{rupees(cart.total)}</strong>
           </p>
-          <Issues items={cart.blocking_issues} tone="bad" />
+          <Issues items={blocked} tone="bad" />
           <Issues items={cart.warnings} tone="warn" />
-          {cart.allergens_avoided.length > 0 && <p className="shield">Checked for {cart.allergens_avoided.map(words).join(", ")}</p>}
           {pending ? (
             <>
-              <p className="muted">Deliver to {pending.deliverTo}. Nothing is ordered until you confirm.</p>
+              <p className="muted">
+                Deliver to {p.address && `${p.address}, `}
+                {p.area}. Nothing is ordered until you confirm.
+              </p>
+              {!p.address && (
+                <p className="notice warn">
+                  Your profile has no flat and street.{" "}
+                  <button className="quiet" onClick={p.onProfile}>
+                    Add your address
+                  </button>
+                </p>
+              )}
               {pending.second && <p className="notice warn">This is a large order. Please confirm once more.</p>}
-              <button className="primary" disabled={p.busy} onClick={p.onConfirm}>
+              <button className="primary" disabled={p.busy || blocked.length > 0} onClick={p.onConfirm}>
                 {pending.second ? `Yes, order for ${rupees(cart.total)}` : "Place order"}
               </button>
-              <button className="quiet" onClick={p.onBack}>
+              <button className="quiet" onClick={press(p.onBack)}>
                 Change something
               </button>
             </>
           ) : (
             <>
-              <button className="primary" disabled={p.busy || cart.blocking_issues.length > 0} onClick={p.onReview}>
-                Review order
-              </button>
+              {onlyLimit ? (
+                <button className="primary" disabled={p.busy} onClick={press(() => p.onReview(cart.total))}>
+                  Raise the limit to {rupees(cart.total)} and review
+                </button>
+              ) : (
+                <button className="primary" disabled={p.busy || blocked.length > 0} onClick={press(() => p.onReview())}>
+                  Review order
+                </button>
+              )}
               <button className="quiet" disabled={p.busy} onClick={p.onClear}>
                 Clear cart
               </button>
@@ -166,7 +216,20 @@ export function Panel(p: PanelProps) {
           )}
         </section>
       )}
-      <PastOrders latest={order?.order_id} />
+      {cart && cart.allergens_avoided.length > 0 && (
+        <section className="checked">
+          <p className="shield">Checked for {cart.allergens_avoided.map(words).join(", ")}</p>
+          {cart.chat_allergens.length > 0 && (
+            <p className="muted">
+              Mentioned in chat: {cart.chat_allergens.map(words).join(", ")}. This also applies to later orders.{" "}
+              <button className="quiet" disabled={p.busy} onClick={p.onStopChecking}>
+                Stop checking
+              </button>
+            </p>
+          )}
+        </section>
+      )}
+      <Orders latest={order ? `${order.order_id} ${order.status}` : ""} onTrack={p.onTrack} />
     </aside>
   );
 }

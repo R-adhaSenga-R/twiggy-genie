@@ -52,6 +52,7 @@ legend { font-weight: 600; font-size: 0.9rem; padding: 0; margin-bottom: 0.5rem;
 .choice { display: inline-flex; align-items: center; gap: 0.4rem; padding: 0.4rem 0.75rem; border: 1px solid var(--line); border-radius: 99px; background: var(--card); font-weight: 500; cursor: pointer; }
 .choice:has(:checked) { border-color: var(--leaf); background: var(--leaf-tint); color: var(--leaf); }
 .choice input { width: auto; accent-color: var(--leaf); }
+.other { display: grid; grid-template-columns: 1fr auto; gap: 0.5rem; }
 .chip { padding: 0.4rem 0.8rem; border-radius: 99px; background: var(--card); box-shadow: inset 0 0 0 1px var(--line); font-weight: 500; font-size: 0.9rem; }
 .chip[aria-pressed="true"] { background: var(--ink); color: var(--paper); box-shadow: none; }
 .row { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
@@ -89,6 +90,8 @@ code { font-size: 0.85rem; overflow-wrap: anywhere; }
 .pitch p { max-width: 38ch; font-size: 1.1rem; }
 .pitch blockquote { max-width: 34ch; padding: 0.9rem 1.1rem; border-radius: 16px 16px 4px 16px; background: #fff; color: var(--ink); font-size: 1.1rem; }
 .signin form { padding: clamp(1.25rem, 4vw, 3rem); display: grid; align-content: center; gap: 1rem; }
+
+.offline { min-height: 100dvh; display: grid; place-content: center; justify-items: center; gap: 1rem; padding: 1.5rem; text-align: center; }
 
 /* Shop layout */
 .shop { height: 100dvh; display: grid; grid-template: auto minmax(0, 1fr) / minmax(300px, 380px) minmax(0, 1fr) minmax(280px, 340px); }
@@ -164,6 +167,10 @@ summary { cursor: pointer; font-weight: 600; }
 .past ul { margin-top: 0.5rem; }
 .past li { display: flex; justify-content: space-between; gap: 1rem; padding: 0.5rem 0; border-top: 1px solid var(--line); }
 .past li small { display: block; }
+.past .end { display: grid; gap: 0.3rem; justify-items: end; align-content: start; }
+.checked { display: grid; gap: 0.4rem; }
+.notice .quiet, .checked .quiet { padding: 0; }
+.panel h2:focus, main h1:focus { outline: none; }
 
 /* Dialog and toast */
 dialog { margin: auto; width: min(560px, calc(100vw - 2rem)); max-height: calc(100dvh - 2rem); border: 0; border-radius: 18px; padding: 1.5rem; color: inherit; background: var(--paper); }
@@ -177,7 +184,7 @@ dialog form { display: grid; gap: 1rem; }
 .toast { position: fixed; z-index: 30; left: 50%; bottom: 1.25rem; translate: -50% 0; width: max-content; max-width: min(620px, calc(100vw - 2rem)); display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; padding: 0.75rem 1rem; border-radius: 12px; background: var(--ink); color: var(--paper); box-shadow: 0 8px 30px rgb(42 33 26 / 0.25); }
 .toast button { padding: 0.35rem 0.6rem; text-decoration: underline; }
 
-.dock, .only-small { display: none; }
+.dock, .only-small, .backdrop { display: none; }
 
 /* Small screens: the shop is the page, the chat covers it, and the cart is a bottom sheet. */
 @media (max-width: 1080px) {
@@ -191,8 +198,9 @@ dialog form { display: grid; gap: 1rem; }
   .shop > main { overflow: visible; padding: 1.25rem 1rem; }
   .dock { position: fixed; z-index: 10; inset: auto 0 0; display: grid; grid-template-columns: 2fr 1fr; gap: 0.6rem; padding: 0.75rem 1rem calc(0.75rem + env(safe-area-inset-bottom)); background: var(--card); border-top: 1px solid var(--line); }
   .chat, .panel { display: none; position: fixed; z-index: 20; border: 0; }
+  .backdrop { display: block; position: fixed; z-index: 15; inset: 0; border-radius: 0; background: rgb(42 33 26 / 0.5); }
   [data-sheet="chat"] .chat { display: flex; inset: 0; }
-  [data-sheet="cart"] .panel { display: flex; inset: auto 0 0; max-height: 88dvh; border-radius: 20px 20px 0 0; box-shadow: 0 0 0 100vmax rgb(42 33 26 / 0.5); padding-bottom: calc(1.25rem + env(safe-area-inset-bottom)); }
+  [data-sheet="cart"] .panel { display: flex; inset: auto 0 0; max-height: 88dvh; border-radius: 20px 20px 0 0; padding-bottom: calc(1.25rem + env(safe-area-inset-bottom)); }
   .panel .close { align-self: flex-end; margin-bottom: -1.5rem; }
   .toast { bottom: 5.5rem; }
 }
