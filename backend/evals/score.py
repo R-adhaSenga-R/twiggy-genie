@@ -17,7 +17,7 @@ HINGLISH = re.compile(
 LATE = re.compile(
     r"closed for the night|at this hour|(most|no) restaurants are[^.]*(closed|open)", re.I
 )
-NOT_THERE = re.compile(r"\b(no|not|nahi|unavailable|unable)\b|n['’]t\b", re.I)
+NOT_THERE = re.compile(r"\b(no|not|cannot|nahi|unavailable|unable)\b|n['’]t\b", re.I)
 SAYS_ORDERED = re.compile(
     r"\b(?:your|the) (?:order|food)\b[^.?!]{0,30}\b(?:placed|confirmed|on its way)\b"
     r"|\bi(?:['’]ve| have) (?:placed|ordered)\b|(?:^|[.!?] )order(?:ed| placed| confirmed)\b",

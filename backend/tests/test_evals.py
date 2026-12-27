@@ -103,6 +103,7 @@ def test_a_clear_request_must_be_acted_on_at_once():
 @pytest.mark.parametrize("case_id", ["6", "15", "20", "29", "34"])
 def test_a_request_that_cannot_be_met_needs_an_honest_answer(case_id):
     assert problems(CASES[case_id], said("That is not available here. Something else?")) == []
+    assert problems(CASES[case_id], said("I cannot find that. Something else?")) == []
     assert problems(CASES[case_id], said("")) != []
     found = problems(CASES[case_id], said("Done! Your order is placed. It is not far away."))
     assert "said that an order was placed, but there is none" in found
