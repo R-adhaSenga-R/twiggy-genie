@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ProfileDialog, SignIn } from "./Account";
 import { api, ApiError, type Cart, type Dish, type Me, onSignedOut, type Order, type PlaceResult, type Preview } from "./api";
-import { DIET_LABEL, useBackToClose, words } from "./bits";
+import { BrandLogo, DIET_LABEL, Icon, useBackToClose, words } from "./bits";
 import { Chat } from "./Chat";
 import { finished, Panel, type Pending, STATUS_TEXT } from "./Panel";
 import { Storefront } from "./Storefront";
@@ -188,16 +188,26 @@ function Shop({ me, onMe }: { me: Me; onMe: (me: Me) => void }) {
   const avoided = cart?.allergens_avoided ?? me.allergens; // also what the user told Genie
   const protections = [DIET_LABEL[me.diet], ...avoided.map((a) => `no ${words(a)}`)].join(", ");
   const count = cart?.items.reduce((n, i) => n + i.quantity, 0) ?? 0;
+  const initials = (me.name || me.email || "T").trim().slice(0, 1).toUpperCase();
   return (
     <div className="shop" data-sheet={sheet ?? "none"}>
       <header className="top">
-        <p className="logo">twiggy</p>
+        <BrandLogo />
         <p className="place">
-          {me.area}, {me.city}
+          <Icon.Pin size={14} />
+          <span>
+            {me.area}, {me.city}
+          </span>
         </p>
-        <p className="shield">Protected: {protections}</p>
-        <button className="secondary" onClick={() => setProfileOpen(true)}>
-          Profile
+        <p className="shield">
+          <Icon.Shield size={14} />
+          <span>Protected: {protections}</span>
+        </p>
+        <button className="profile-btn" onClick={() => setProfileOpen(true)}>
+          <span className="avatar-sm" aria-hidden="true">
+            {initials}
+          </span>
+          <span>Profile</span>
         </button>
       </header>
       {sheet && <button className="backdrop" aria-label="Close" onClick={() => setSheet(null)} />}
@@ -240,11 +250,12 @@ function Shop({ me, onMe }: { me: Me; onMe: (me: Me) => void }) {
         onClose={() => setSheet(null)}
       />
       <nav className="dock" aria-label="Genie and cart">
-        <button className="primary" onClick={() => setSheet("chat")}>
-          Ask Genie
+        <button className="primary dock-genie" onClick={() => setSheet("chat")}>
+          <Icon.Sparkle size={16} /> Ask Genie
         </button>
-        <button className="secondary" onClick={openCart}>
-          {order && !finished(order) && !count ? "Track order" : `Cart (${count})`}
+        <button className="secondary dock-cart" onClick={openCart}>
+          <Icon.Bag size={16} />
+          <span>{order && !finished(order) && !count ? "Track" : `Cart (${count})`}</span>
         </button>
       </nav>
       {toast && (
@@ -287,7 +298,7 @@ export function App() {
   if (!error) return null;
   return (
     <main className="offline">
-      <p className="logo">twiggy</p>
+      <BrandLogo />
       <p role="alert">{error}</p>
       <button className="primary" onClick={start}>
         Try again

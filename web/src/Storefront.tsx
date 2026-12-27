@@ -1,7 +1,18 @@
 // Restaurant list, filters and menus.
 import { useDeferredValue, useEffect, useRef, useState } from "react";
 import { api, type Dish, type Me, type Menu, type MenuDish, type SearchResult } from "./api";
-import { DishFacts, rupees, useBackToClose, VegMark, words } from "./bits";
+import {
+  CUISINE_META,
+  CuisineArt,
+  cuisineSlug,
+  DishFacts,
+  Icon,
+  priceBand,
+  rupees,
+  useBackToClose,
+  VegMark,
+  words,
+} from "./bits";
 
 const CUISINES = ["South Indian", "North Indian", "Biryani", "Chinese", "Street Food", "Seafood", "Healthy", "Desserts"];
 const QUICK = [
@@ -13,15 +24,24 @@ const QUICK = [
 
 type Add = (dish: Dish) => Promise<void>;
 
+function greeting(): { label: string; sub: string } {
+  const hour = new Date().getHours();
+  if (hour < 5) return { label: "Late-night cravings", sub: "Open kitchens ready to deliver right now" };
+  if (hour < 11) return { label: "Good morning", sub: "Fresh breakfasts, crisp dosas & warm picks nearby" };
+  if (hour < 16) return { label: "Lunch time", sub: "Wholesome meals & fast bowls tailored to your diet" };
+  if (hour < 19) return { label: "Evening bites", sub: "Tangy chaats, light snacks & sweet pairings" };
+  return { label: "Dinner plans", sub: "Cozy curries, biryani & safe favourites delivered warm" };
+}
+
 function DishRow({ dish, onAdd }: { dish: Dish | MenuDish; onAdd: Add }) {
   const [busy, setBusy] = useState(false);
   const blocked = "can_order" in dish && !dish.can_order ? dish.blocked_reason : null;
   return (
     <li className={blocked ? "dish blocked" : "dish"}>
       <VegMark type={dish.veg_type} />
-      <div>
+      <div className="dish-main">
         <h4>{dish.name}</h4>
-        {blocked ? <p className="facts">{blocked}</p> : <DishFacts dish={dish} />}
+        {blocked ? <p className="facts blocked-text">{blocked}</p> : <DishFacts dish={dish} />}
       </div>
       <strong className="price">{rupees(dish.price)}</strong>
       {!blocked && (
@@ -34,7 +54,7 @@ function DishRow({ dish, onAdd }: { dish: Dish | MenuDish; onAdd: Add }) {
             void onAdd(dish).finally(() => setBusy(false));
           }}
         >
-          Add
+          <Icon.Plus size={14} /> {busy ? "Adding" : "Add"}
         </button>
       )}
     </li>
@@ -53,19 +73,39 @@ function MenuView({ id, me, avoided, onBack, onAdd }: { id: string; me: Me; avoi
   const safe = menu?.dishes.filter((d) => d.can_order) ?? [];
   const blocked = menu?.dishes.filter((d) => !d.can_order) ?? [];
   return (
-    <section>
-      <button className="quiet back" onClick={onBack}>
-        ← All restaurants
+    <section className="menu-page">
+      <button className="back-pill" onClick={onBack}>
+        <Icon.ArrowLeft size={16} /> All restaurants
       </button>
-      {error && <p className="notice bad">{error}</p>}
+      {error && (
+        <p className="notice bad">
+          <Icon.Alert size={16} className="notice-icon" />
+          <span>{error}</span>
+        </p>
+      )}
       {menu && (
         <>
-          <h1 ref={heading} tabIndex={-1}>
-            {name}
-          </h1>
-          <p className="muted">
-            {menu.restaurant.cuisine} · ★ {menu.restaurant.rating} · Hours {menu.restaurant.open_hours}
-          </p>
+          <div className={`menu-hero c-${cuisineSlug(menu.restaurant.cuisine)}`}>
+            <CuisineArt cuisine={menu.restaurant.cuisine} large />
+            <div className="menu-hero-body">
+              <span className="cuisine-kicker">{menu.restaurant.cuisine}</span>
+              <h1 ref={heading} tabIndex={-1}>
+                {name}
+              </h1>
+              <div className="menu-meta">
+                <span className="rating-pill">
+                  <Icon.Star size={13} /> {menu.restaurant.rating}
+                </span>
+                <span className="meta-pill">{priceBand(menu.restaurant.price_band)}</span>
+                <span className="meta-pill">
+                  <Icon.Clock size={13} /> {menu.restaurant.open_hours}
+                </span>
+                <span className="meta-pill">
+                  {safe.length} safe {safe.length === 1 ? "dish" : "dishes"}
+                </span>
+              </div>
+            </div>
+          </div>
           <ul className="dishes menu">
             {safe.map((d) => (
               <DishRow key={d.id} dish={d} onAdd={onAdd} />
@@ -73,7 +113,9 @@ function MenuView({ id, me, avoided, onBack, onAdd }: { id: string; me: Me; avoi
           </ul>
           {blocked.length > 0 && (
             <details className="blocked-list">
-              <summary>{blocked.length} dishes are blocked for you</summary>
+              <summary>
+                <Icon.Shield size={15} /> {blocked.length} dishes blocked for your diet &amp; allergies
+              </summary>
               <ul className="dishes menu">
                 {blocked.map((d) => (
                   <DishRow key={d.id} dish={d} onAdd={onAdd} />
@@ -124,17 +166,67 @@ export function Storefront({ me, avoided, onAdd }: { me: Me; avoided: string; on
   if (open) return <MenuView id={open} me={me} avoided={avoided} onBack={back} onAdd={onAdd} />;
 
   const hidden = result?.hidden;
+  const placeName = me.area === "City centre" ? me.city : me.area;
+  const greet = greeting();
+  const hasFilters = Boolean(text || cuisine || quick.length);
+  const firstName = me.name ? me.name.split(" ")[0] : "";
+
   return (
-    <section>
-      <h1 ref={heading} tabIndex={-1}>Open near {me.area === "City centre" ? me.city : me.area}</h1>
-      <div className="filters">
-        <input type="search" placeholder="Search dishes or restaurants" aria-label="Search dishes or restaurants" value={text} onChange={(e) => setText(e.target.value)} />
-        <select aria-label="Cuisine" value={cuisine} onChange={(e) => setCuisine(e.target.value)}>
-          <option value="">All cuisines</option>
-          {CUISINES.map((c) => (
-            <option key={c}>{c}</option>
-          ))}
-        </select>
+    <section className="storefront">
+      <div className="hero-banner">
+        <div className="hero-orb" aria-hidden="true" />
+        <span className="hero-eyebrow">
+          <Icon.Pin size={13} /> Open near {placeName}
+        </span>
+        <h1 ref={heading} tabIndex={-1}>
+          {greet.label}
+          {firstName && `, ${firstName}`}
+        </h1>
+        <p className="hero-sub">{greet.sub}</p>
+        <div className="search-wrap">
+          <Icon.Search size={18} className="search-icon" />
+          <input
+            type="search"
+            placeholder="Search biryani, dosa, paneer, or a restaurant…"
+            aria-label="Search dishes or restaurants"
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+          />
+          {text && (
+            <button type="button" className="clear-search" aria-label="Clear search" onClick={() => setText("")}>
+              <Icon.X size={15} />
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className="filter-bar">
+        <div className="cuisine-strip" role="group" aria-label="Cuisine">
+          <button
+            type="button"
+            className={`cuisine-chip ${cuisine === "" ? "active" : ""}`}
+            aria-pressed={cuisine === ""}
+            onClick={() => setCuisine("")}
+          >
+            <span aria-hidden="true">✨</span> All
+          </button>
+          {CUISINES.map((c) => {
+            const meta = CUISINE_META[c];
+            const active = cuisine === c;
+            return (
+              <button
+                key={c}
+                type="button"
+                className={`cuisine-chip ${active ? "active" : ""}`}
+                aria-pressed={active}
+                onClick={() => setCuisine(active ? "" : c)}
+              >
+                <span aria-hidden="true">{meta?.emoji}</span> {c}
+              </button>
+            );
+          })}
+        </div>
+
         <div className="quick">
           {QUICK.map((q) => (
             <button
@@ -143,46 +235,105 @@ export function Storefront({ me, avoided, onAdd }: { me: Me; avoided: string; on
               aria-pressed={quick.includes(q.key)}
               onClick={() => setQuick(quick.includes(q.key) ? quick.filter((k) => k !== q.key) : [...quick, q.key])}
             >
+              {q.key === "hot" && <Icon.Flame size={14} />}
+              {q.key === "fast" && <Icon.Clock size={14} />}
+              {q.key === "top" && <Icon.Star size={12} />}
               {q.label}
             </button>
           ))}
+          {hasFilters && (
+            <button
+              type="button"
+              className="quiet reset-filters"
+              onClick={() => {
+                setText("");
+                setCuisine("");
+                setQuick([]);
+              }}
+            >
+              Reset all
+            </button>
+          )}
         </div>
       </div>
-      {error && <p className="notice bad">{error}</p>}
-      {hidden && hidden.allergen + hidden.diet > 0 && (
-        <p className="shield">
-          {hidden.allergen + hidden.diet} dishes hidden to match your profile
-          {hidden.allergens_involved.length > 0 && ` (${hidden.allergens_involved.map(words).join(", ")})`}
+
+      {error && (
+        <p className="notice bad">
+          <Icon.Alert size={16} className="notice-icon" />
+          <span>{error}</span>
         </p>
       )}
+
+      {hidden && hidden.allergen + hidden.diet > 0 && (
+        <p className="safety-strip">
+          <Icon.Shield size={15} />
+          <span>
+            <strong>{hidden.allergen + hidden.diet} dishes hidden</strong> to match your profile
+            {hidden.allergens_involved.length > 0 && ` (${hidden.allergens_involved.map(words).join(", ")})`}
+          </span>
+        </p>
+      )}
+
       {result && result.results.length === 0 && (
-        <div className="empty">
+        <div className="empty-card">
+          <span className="empty-emoji" aria-hidden="true">
+            🍲
+          </span>
           <h3>Nothing matches yet</h3>
-          <p>Remove a filter, or ask Genie for something close.</p>
+          <p className="muted">Try removing a filter, or ask Genie for something close that fits your diet.</p>
+          {hasFilters && (
+            <button
+              type="button"
+              className="secondary"
+              onClick={() => {
+                setText("");
+                setCuisine("");
+                setQuick([]);
+              }}
+            >
+              Clear filters
+            </button>
+          )}
         </div>
       )}
+
       <div className="restaurants">
-        {result?.results.map(({ restaurant: r, dishes }) => (
-          <article key={r.id}>
-            <header>
-              <div>
-                <h3>{r.name}</h3>
-                <p className="muted">
-                  {r.cuisine} · from {Math.min(...dishes.map((d) => d.eta_minutes ?? 99))} min
-                </p>
+        {result?.results.map(({ restaurant: r, dishes }) => {
+          const bestEta = Math.min(...dishes.map((d) => d.eta_minutes ?? 99));
+          return (
+            <article key={r.id} className="rest-card">
+              <div className={`rest-banner c-${cuisineSlug(r.cuisine)}`}>
+                <CuisineArt cuisine={r.cuisine} />
+                <span className="rating-pill">
+                  <Icon.Star size={12} /> {r.rating}
+                </span>
+                <div className="rest-banner-meta">
+                  <span className="cuisine-tag">{r.cuisine}</span>
+                  <span className="eta-pill">
+                    <Icon.Clock size={12} /> {bestEta} min
+                  </span>
+                </div>
               </div>
-              <span className="rating">★ {r.rating}</span>
-            </header>
-            <ul className="dishes">
-              {dishes.map((d) => (
-                <DishRow key={d.id} dish={d} onAdd={onAdd} />
-              ))}
-            </ul>
-            <button className="quiet" onClick={() => setOpen(r.id)}>
-              See full menu
-            </button>
-          </article>
-        ))}
+              <div className="rest-body">
+                <header className="rest-head">
+                  <h3>{r.name}</h3>
+                  <span className="price-band" aria-label={`Price level ${r.price_band} of 4`}>
+                    {priceBand(r.price_band)}
+                  </span>
+                </header>
+                <ul className="dishes">
+                  {dishes.map((d) => (
+                    <DishRow key={d.id} dish={d} onAdd={onAdd} />
+                  ))}
+                </ul>
+                <button className="menu-cta" onClick={() => setOpen(r.id)}>
+                  <span>See full menu</span>
+                  <Icon.ArrowRight size={15} />
+                </button>
+              </div>
+            </article>
+          );
+        })}
       </div>
     </section>
   );

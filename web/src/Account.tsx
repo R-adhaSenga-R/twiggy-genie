@@ -1,7 +1,7 @@
 // Sign up, log in, profile and assistant tokens.
 import { type FormEvent, useEffect, useState } from "react";
 import { api, type Diet, type McpToken, type Me, type Options, type Profile } from "./api";
-import { DIET_LABEL, Dialog, words } from "./bits";
+import { BrandLogo, DIET_LABEL, Dialog, GenieMark, Icon, words } from "./bits";
 
 const NEW_PROFILE: Profile = {
   city: "Bengaluru",
@@ -56,7 +56,7 @@ function ProfileFields({ value, options, onChange }: { value: Profile; options: 
       </div>
       <label>
         Flat and street
-        <input value={value.address_line} maxLength={200} autoComplete="street-address" onChange={(e) => set({ address_line: e.target.value })} />
+        <input value={value.address_line} maxLength={200} autoComplete="street-address" placeholder="Apt 4B, MG Road" onChange={(e) => set({ address_line: e.target.value })} />
       </label>
       <fieldset>
         <legend>What do you eat?</legend>
@@ -105,6 +105,7 @@ function ProfileFields({ value, options, onChange }: { value: Profile; options: 
           type="number"
           min={1}
           max={100000}
+          placeholder="e.g. 500"
           value={value.budget ?? ""}
           onChange={(e) => set({ budget: e.target.value ? Number(e.target.value) : null })}
         />
@@ -138,53 +139,118 @@ export function SignIn({ ended, onDone }: { ended: boolean; onDone: (me: Me) => 
   return (
     <main className="signin">
       <section className="pitch">
-        <p className="logo">twiggy</p>
-        <h1>Say what you feel like eating.</h1>
-        <p>
-          Genie finds it nearby, leaves out anything you are allergic to, and orders only after you say yes.
-        </p>
-        <blockquote>
-          “Something spicy under ₹300, in 30 minutes, no peanuts.”
-        </blockquote>
-      </section>
-      <form onSubmit={submit}>
-        <h2>{isNew ? "Create your account" : "Welcome back"}</h2>
-        {ended && !isNew && <p className="notice warn">Your session has ended. Please log in again.</p>}
-        {isNew && (
-          <label>
-            Name
-            <input value={name} maxLength={80} autoComplete="name" onChange={(e) => setName(e.target.value)} />
-          </label>
-        )}
-        <label>
-          Email
-          <input type="email" required value={email} autoComplete="email" onChange={(e) => setEmail(e.target.value)} />
-        </label>
-        <label>
-          Password
-          <input
-            type="password"
-            required
-            minLength={isNew ? 8 : undefined}
-            value={password}
-            autoComplete={isNew ? "new-password" : "current-password"}
-            onChange={(e) => setPassword(e.target.value)}
-          />
-          {isNew && <small>At least 8 characters</small>}
-        </label>
-        {isNew && options && <ProfileFields value={profile} options={options} onChange={setProfile} />}
-        {(error || loadError) && (
-          <p className="notice bad" role="alert">
-            {error || loadError}
+        <div className="pitch-glow pitch-glow-1" aria-hidden="true" />
+        <div className="pitch-glow pitch-glow-2" aria-hidden="true" />
+        <div className="pitch-inner">
+          <BrandLogo inverted />
+          <h1>Say what you feel like eating.</h1>
+          <p className="pitch-copy">
+            Genie finds it nearby, filters out anything you are allergic to, and places the order only after you say yes.
           </p>
-        )}
-        <button className="primary" disabled={busy || (isNew && !options)}>
-          {isNew ? "Create account" : "Log in"}
-        </button>
-        <button type="button" className="quiet" onClick={() => { setIsNew(!isNew); setError(""); }}>
-          {isNew ? "I already have an account" : "Create a new account"}
-        </button>
-      </form>
+          <div className="pitch-demo" aria-hidden="true">
+            <div className="demo-bubble user">
+              “Something spicy under ₹300, in 30 minutes, no peanuts.”
+            </div>
+            <div className="demo-bubble genie">
+              <GenieMark size={24} />
+              <div>
+                <strong>Found 6 safe matches nearby</strong>
+                <span>Peanut &amp; diet checks passed · Ready to preview</span>
+              </div>
+            </div>
+          </div>
+          <ul className="pitch-perks">
+            <li>
+              <Icon.Shield size={15} /> Hard-coded allergen guard
+            </li>
+            <li>
+              <Icon.Sparkle size={15} /> Hindi, Hinglish &amp; English
+            </li>
+            <li>
+              <Icon.Mic size={15} /> Voice ordering
+            </li>
+            <li>
+              <Icon.Clock size={15} /> Live order tracking
+            </li>
+          </ul>
+        </div>
+      </section>
+      <section className="auth-stage">
+        <div className="auth-card">
+          <div className="auth-tabs" role="tablist" aria-label="Account mode">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={isNew}
+              className={isNew ? "active" : ""}
+              onClick={() => {
+                setIsNew(true);
+                setError("");
+              }}
+            >
+              Create account
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={!isNew}
+              className={!isNew ? "active" : ""}
+              onClick={() => {
+                setIsNew(false);
+                setError("");
+              }}
+            >
+              Log in
+            </button>
+          </div>
+          <form onSubmit={submit}>
+            <div className="auth-heading">
+              <h2>{isNew ? "Start ordering safely" : "Welcome back"}</h2>
+              <p className="muted">
+                {isNew ? "Tell us your city, diet and allergies once." : "Sign in to continue to your kitchen & Genie chat."}
+              </p>
+            </div>
+            {ended && !isNew && (
+              <p className="notice warn">
+                <Icon.Alert size={16} className="notice-icon" />
+                <span>Your session has ended. Please log in again.</span>
+              </p>
+            )}
+            {isNew && (
+              <label>
+                Name
+                <input value={name} maxLength={80} autoComplete="name" placeholder="How should Genie greet you?" onChange={(e) => setName(e.target.value)} />
+              </label>
+            )}
+            <label>
+              Email
+              <input type="email" required value={email} autoComplete="email" placeholder="you@example.com" onChange={(e) => setEmail(e.target.value)} />
+            </label>
+            <label>
+              Password
+              <input
+                type="password"
+                required
+                minLength={isNew ? 8 : undefined}
+                value={password}
+                autoComplete={isNew ? "new-password" : "current-password"}
+                placeholder={isNew ? "At least 8 characters" : "Enter your password"}
+                onChange={(e) => setPassword(e.target.value)}
+              />
+            </label>
+            {isNew && options && <ProfileFields value={profile} options={options} onChange={setProfile} />}
+            {(error || loadError) && (
+              <p className="notice bad" role="alert">
+                <Icon.Alert size={16} className="notice-icon" />
+                <span>{error || loadError}</span>
+              </p>
+            )}
+            <button className="primary btn-lg" disabled={busy || (isNew && !options)}>
+              {busy ? "Please wait…" : isNew ? "Create account" : "Log in"}
+            </button>
+          </form>
+        </div>
+      </section>
     </main>
   );
 }
@@ -192,6 +258,7 @@ export function SignIn({ ended, onDone }: { ended: boolean; onDone: (me: Me) => 
 function Assistants() {
   const [tokens, setTokens] = useState<McpToken[]>([]);
   const [fresh, setFresh] = useState("");
+  const [copied, setCopied] = useState(false);
   const [error, setError] = useState("");
   const load = () => api.tokens().then(setTokens, (e: Error) => setError(e.message));
   useEffect(() => void load(), []);
@@ -206,37 +273,70 @@ function Assistants() {
     }
   }
 
+  function copyToken() {
+    void navigator.clipboard.writeText(fresh).then(() => {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    });
+  }
+
   return (
     <section className="assistants">
-      <h3>Use Twiggy in another assistant</h3>
-      <p>
-        Create a token to order from Claude, Cursor or any MCP client. The same diet, allergy and confirmation rules apply there. The address is{" "}
-        <code>{location.origin}/mcp</code>
-      </p>
+      <div className="assistants-head">
+        <span className="assistants-icon">
+          <Icon.Key size={16} />
+        </span>
+        <div>
+          <h3>Use Twiggy in another assistant</h3>
+          <p className="muted">
+            Connect Claude Desktop, Cursor or any MCP client using <code>{location.origin}/mcp</code>. Every safety rule still applies.
+          </p>
+        </div>
+      </div>
       {fresh && (
-        <p className="notice good">
-          Copy this token now. It is shown only once.
+        <div className="notice good token-box">
+          <span className="token-hint">Copy this token now. It is shown only once.</span>
           <code>{fresh}</code>
-          <button className="small" onClick={() => void navigator.clipboard.writeText(fresh)}>
-            Copy token
+          <button type="button" className="small token-copy" onClick={copyToken}>
+            {copied ? (
+              <>
+                <Icon.Check size={14} /> Copied
+              </>
+            ) : (
+              <>
+                <Icon.Copy size={14} /> Copy token
+              </>
+            )}
           </button>
-        </p>
+        </div>
       )}
-      <ul>
-        {tokens.map((t) => (
-          <li key={t.id}>
-            <span>
-              {t.label} <small>until {new Date(t.expires_at).toLocaleDateString("en-IN")}</small>
-            </span>
-            <button className="small" onClick={() => void run(() => api.revokeToken(t.id))}>
-              Revoke
-            </button>
-          </li>
-        ))}
-      </ul>
+      {tokens.length > 0 && (
+        <ul className="token-list">
+          {tokens.map((t) => (
+            <li key={t.id}>
+              <span>
+                <strong>{t.label}</strong>
+                <small>Valid until {new Date(t.expires_at).toLocaleDateString("en-IN")}</small>
+              </span>
+              <button type="button" className="small" onClick={() => void run(() => api.revokeToken(t.id))}>
+                Revoke
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
       {error && <p className="notice bad">{error}</p>}
-      <button className="secondary" onClick={() => void run(async () => setFresh((await api.createToken("My assistant")).token))}>
-        Create token
+      <button
+        type="button"
+        className="secondary"
+        onClick={() =>
+          void run(async () => {
+            setCopied(false);
+            setFresh((await api.createToken("My assistant")).token);
+          })
+        }
+      >
+        <Icon.Plus size={15} /> Create MCP token
       </button>
     </section>
   );
@@ -259,21 +359,36 @@ export function ProfileDialog({ me, onSaved, onClose }: { me: Me; onSaved: (me: 
     }
   }
 
+  const initials = (name || email || "T").trim().slice(0, 1).toUpperCase();
+
   return (
     <Dialog title="Your profile" onClose={onClose}>
-      <p className="muted">{name ? `${name}, ${email}` : email}</p>
+      <div className="profile-banner">
+        <span className="avatar-lg" aria-hidden="true">
+          {initials}
+        </span>
+        <div>
+          <strong>{name || "Twiggy diner"}</strong>
+          <small>{email}</small>
+        </div>
+      </div>
       {options && (
         <form onSubmit={save}>
           <ProfileFields value={profile} options={options} onChange={setProfile} />
-          {error && <p className="notice bad" role="alert">{error}</p>}
-          <button className="primary">Save profile</button>
+          {error && (
+            <p className="notice bad" role="alert">
+              <Icon.Alert size={16} className="notice-icon" />
+              <span>{error}</span>
+            </p>
+          )}
+          <button className="primary btn-lg">Save profile</button>
         </form>
       )}
       {loadError && <p className="notice bad" role="alert">{loadError}</p>}
       <Assistants />
       {logOutError && <p className="notice bad" role="alert">You are still logged in. {logOutError}</p>}
-      <button className="quiet" onClick={() => void api.logOut().catch((e: Error) => setLogOutError(e.message))}>
-        Log out
+      <button className="quiet logout-btn" onClick={() => void api.logOut().catch((e: Error) => setLogOutError(e.message))}>
+        <Icon.LogOut size={16} /> Log out
       </button>
     </Dialog>
   );

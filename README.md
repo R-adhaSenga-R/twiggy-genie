@@ -6,6 +6,7 @@ Order food in plain language from any MCP-capable assistant, or from Twiggy's ow
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and the reasons behind it.
 
+
 ## Status
 
 | Part | State |

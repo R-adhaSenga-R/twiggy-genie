@@ -1,7 +1,7 @@
 // The fixed chat window with Genie.
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { api, ApiError, type Cart, type Dish, type Me, type PlaceResult, type Preview, type SearchResult, type Step } from "./api";
-import { DishFacts, RichText, rupees, VegMark } from "./bits";
+import { DishFacts, GenieMark, Icon, RichText, rupees, VegMark } from "./bits";
 import type { Pending } from "./Panel";
 import { canListen, hush, speak, useVoice } from "./voice";
 
@@ -24,15 +24,23 @@ const RUNNING: Record<string, string> = {
   place_order: "Placing the order",
 };
 
-function suggestions(): string[] {
+function suggestions(): { label: string; hint: string; icon: string }[] {
   const hour = new Date().getHours();
   const meal =
-    hour < 5 ? "Something quick for a late night"
-    : hour < 11 ? "Idli or dosa for breakfast"
-    : hour < 16 ? "A filling lunch under ₹300"
-    : hour < 19 ? "Chaat for an evening snack"
-    : "A good dinner under ₹350";
-  return [meal, "Something spicy in 30 minutes", "Surprise me under ₹200"];
+    hour < 5
+      ? { label: "Something quick for a late night", hint: "Open right now", icon: "🌙" }
+      : hour < 11
+        ? { label: "Idli or dosa for breakfast", hint: "South Indian pick", icon: "☀️" }
+        : hour < 16
+          ? { label: "A filling lunch under ₹300", hint: "Budget-friendly", icon: "🍱" }
+          : hour < 19
+            ? { label: "Chaat for an evening snack", hint: "Tangy & crisp", icon: "🥟" }
+            : { label: "A good dinner under ₹350", hint: "Evening comfort", icon: "🍛" };
+  return [
+    meal,
+    { label: "Something spicy in 30 minutes", hint: "Fast & bold", icon: "🌶️" },
+    { label: "Surprise me under ₹200", hint: "Chef's pick", icon: "✨" },
+  ];
 }
 
 function Steps({ entry }: { entry: GenieEntry }) {
@@ -41,12 +49,16 @@ function Steps({ entry }: { entry: GenieEntry }) {
       {entry.steps.map((step) =>
         "running" in step ? (
           <li key={step.id} className="running">
-            {RUNNING[step.name] ?? "Working"}…
+            <span className="step-dot" aria-hidden="true" />
+            <span>{RUNNING[step.name] ?? "Working"}…</span>
           </li>
         ) : (
           <li key={step.id} className={step.ok ? "ok" : "refused"}>
             <details>
-              <summary>{step.summary}</summary>
+              <summary>
+                <span className="step-dot" aria-hidden="true" />
+                <span>{step.summary}</span>
+              </summary>
               <pre>
                 {step.name}({JSON.stringify(step.args)}){step.error && `\n${step.error}`}
               </pre>
@@ -181,52 +193,104 @@ export function Chat({ me, cart, pending, notes, open, onResult, onTurnEnd, onCu
   const last = entries.findLast((e) => e.kind !== "note");
   return (
     <section className="chat" aria-label="Chat with Genie">
-      <header>
-        <h2>Genie</h2>
-        {canListen && (
-          <button className="quiet" disabled={voice.listening} title="The language you speak" onClick={voice.switchLanguage}>
-            Voice: {voice.language === "en-IN" ? "English" : "हिन्दी"}
+      <header className="chat-head">
+        <div className="genie-title">
+          <GenieMark size={30} />
+          <div>
+            <h2>Genie</h2>
+            <span className="genie-status">
+              <i aria-hidden="true" /> Ready to help
+            </span>
+          </div>
+        </div>
+        <div className="chat-actions">
+          {canListen && (
+            <button
+              className="pill-toggle"
+              disabled={voice.listening}
+              title="The language you speak"
+              onClick={voice.switchLanguage}
+            >
+              Voice: {voice.language === "en-IN" ? "English" : "हिन्दी"}
+            </button>
+          )}
+          <button
+            className="pill-toggle"
+            disabled={busy || !entries.length}
+            onClick={() => {
+              hush();
+              setEntries([]);
+              setConversation(null);
+            }}
+          >
+            New chat
           </button>
-        )}
-        <button className="quiet" disabled={busy || !entries.length} onClick={() => { hush(); setEntries([]); setConversation(null); }}>
-          New chat
-        </button>
-        <button className="quiet only-small" onClick={onClose}>
-          Close
-        </button>
+          <button className="icon-btn only-small" aria-label="Close" onClick={onClose}>
+            <Icon.X size={18} />
+          </button>
+        </div>
       </header>
       <div className="log" role="log" aria-live="polite" aria-busy={busy}>
         {entries.length === 0 && (
           <div className="hello">
-            <h3>What do you feel like{me.name && `, ${me.name.split(" ")[0]}`}?</h3>
-            <p>Tell me in your own words{canListen && ", typed or spoken"}. Hinglish is fine too.</p>
-            {suggestions().map((s) => (
-              <button key={s} className="suggest" onClick={() => void send(s)}>
-                {s}
-              </button>
-            ))}
+            <div className="hello-hero">
+              <GenieMark size={46} />
+              <h3>What do you feel like{me.name && `, ${me.name.split(" ")[0]}`}?</h3>
+              <p className="muted">
+                Tell me in your own words{canListen && ", typed or spoken"}. English, Hinglish, or Hindi all work.
+              </p>
+            </div>
+            <div className="suggest-list">
+              {suggestions().map((s) => (
+                <button key={s.label} className="suggest" onClick={() => void send(s.label)}>
+                  <span className="suggest-emoji" aria-hidden="true">
+                    {s.icon}
+                  </span>
+                  <span className="suggest-copy">
+                    <strong>{s.label}</strong>
+                    <small>{s.hint}</small>
+                  </span>
+                  <Icon.ArrowRight size={15} className="suggest-arrow" />
+                </button>
+              ))}
+            </div>
           </div>
         )}
         {entries.map((entry, i) => {
           if (entry.kind !== "genie") return <p key={i} className={`bubble ${entry.kind}`}>{entry.text}</p>;
           const live = entry === last && !busy;
+          const isThinking = entry === last && busy && !entry.text && !entry.steps.some((s) => "running" in s);
           return (
             <div key={i} className="reply">
+              <div className="reply-who">
+                <GenieMark size={20} />
+                <span>Genie</span>
+              </div>
               {entry.steps.length > 0 && <Steps entry={entry} />}
-              {entry.text && <RichText text={entry.text} />}
-              {entry === last && busy && !entry.text && !entry.steps.some((s) => "running" in s) && <p className="thinking">Thinking…</p>}
+              {entry.text && (
+                <div className="reply-text">
+                  <RichText text={entry.text} />
+                </div>
+              )}
+              {isThinking && (
+                <p className="thinking" aria-label="Thinking">
+                  <i />
+                  <i />
+                  <i />
+                </p>
+              )}
               {live && entry.dishes.length > 0 && !entry.ask && (
                 <ul className="dishes cards">
                   {entry.dishes.map((d) => (
                     <li key={d.id} className="dish">
                       <VegMark type={d.veg_type} />
-                      <div>
+                      <div className="dish-main">
                         <h4>{d.name}</h4>
                         <DishFacts dish={d} />
                       </div>
                       <strong className="price">{rupees(d.price)}</strong>
                       <button className="add" aria-label={`Add ${d.name}`} onClick={() => void onAdd(d)}>
-                        Add
+                        <Icon.Plus size={13} /> Add
                       </button>
                     </li>
                   ))}
@@ -235,11 +299,16 @@ export function Chat({ me, cart, pending, notes, open, onResult, onTurnEnd, onCu
               {/* Only while this confirmation is the current one: any change to the cart ends it. */}
               {live && cart && entry.ask && entry.ask === pending?.confirmationId && (
                 <div className="ask">
-                  <p>
-                    {pending.second
-                      ? `${rupees(cart.total)} is a large order, so please confirm once more.`
-                      : `${rupees(cart.total)}${cart.eta_minutes ? `, about ${cart.eta_minutes} min` : ""}`}
-                  </p>
+                  <div className="ask-info">
+                    <span className="ask-label">
+                      {pending.second ? "Second confirmation required" : "Ready to order"}
+                    </span>
+                    <p>
+                      {pending.second
+                        ? `${rupees(cart.total)} is a large order, so please confirm once more.`
+                        : `${rupees(cart.total)}${cart.eta_minutes ? ` · about ${cart.eta_minutes} min` : ""}`}
+                    </p>
+                  </div>
                   <button className="primary" onClick={() => void send(pending.second ? "Yes, confirm the large order" : "Yes, place the order")}>
                     {pending.second ? "Yes, I am sure" : "Yes, place order"}
                   </button>
@@ -252,25 +321,50 @@ export function Chat({ me, cart, pending, notes, open, onResult, onTurnEnd, onCu
       </div>
       {count > 0 && cart && (
         <button className="cartbar" onClick={onOpenCart}>
-          <span>
-            {count} {count === 1 ? "item" : "items"} · {rupees(cart.total)}
+          <span className="cartbar-left">
+            <Icon.Bag size={16} />
+            <span>
+              {count} {count === 1 ? "item" : "items"} · <strong>{rupees(cart.total)}</strong>
+            </span>
           </span>
-          <span>View cart</span>
+          <span className="cartbar-right">
+            View cart <Icon.ArrowRight size={15} />
+          </span>
         </button>
       )}
-      {voiceProblem && <p className="notice bad" role="alert">{voiceProblem}</p>}
-      <form onSubmit={submit}>
-        <input value={draft} maxLength={1000} placeholder={voice.listening ? "Listening…" : "Ask for a dish, a mood or a budget"} aria-label="Message to Genie" readOnly={voice.listening} onChange={(e) => setDraft(e.target.value)} />
+      {voiceProblem && (
+        <p className="notice bad voice-alert" role="alert">
+          <Icon.Alert size={16} className="notice-icon" />
+          <span>{voiceProblem}</span>
+        </p>
+      )}
+      <form className="composer" onSubmit={submit}>
+        <input
+          value={draft}
+          maxLength={1000}
+          placeholder={voice.listening ? "Listening…" : "Ask for a dish, a mood or a budget…"}
+          aria-label="Message to Genie"
+          readOnly={voice.listening}
+          onChange={(e) => setDraft(e.target.value)}
+        />
         {canListen && (
-          <button type="button" className="mic" disabled={busy} aria-pressed={voice.listening} aria-label={voice.listening ? "Stop listening" : "Speak to Genie"} onClick={() => { setVoiceProblem(""); voice.toggle(); }}>
-            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-              <rect x="9" y="3" width="6" height="11" rx="3" />
-              <path d="M5 11a7 7 0 0 0 14 0M12 18v3" />
-            </svg>
+          <button
+            type="button"
+            className="mic"
+            disabled={busy}
+            aria-pressed={voice.listening}
+            aria-label={voice.listening ? "Stop listening" : "Speak to Genie"}
+            onClick={() => {
+              setVoiceProblem("");
+              voice.toggle();
+            }}
+          >
+            <Icon.Mic size={18} />
           </button>
         )}
-        <button className="primary" disabled={busy || !draft.trim()}>
-          Send
+        <button className="primary send-btn" disabled={busy || !draft.trim()} aria-label="Send">
+          <Icon.Send size={16} />
+          <span className="send-label">Send</span>
         </button>
       </form>
     </section>

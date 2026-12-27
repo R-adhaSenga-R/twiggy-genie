@@ -1,7 +1,7 @@
 // The live panel: cart, then confirmation, then tracking.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type Cart, type Order, type OrderStatus } from "./api";
-import { Issues, rupees, VegMark, words } from "./bits";
+import { Icon, Issues, rupees, VegMark, words } from "./bits";
 
 export interface Pending {
   confirmationId: string;
@@ -25,18 +25,28 @@ function Tracking({ order, onCancel, onDismiss }: { order: Order; onCancel: () =
   const over = finished(order);
   const steps = order.status === "CANCELLED" ? order.history.map((h) => h.status) : JOURNEY;
   return (
-    <section className="tracking" aria-live="polite">
-      <h2>{STATUS_TEXT[order.status]}</h2>
-      <p className="muted">
-        {order.restaurant} · {rupees(order.total)}
-        {!over && ` · about ${order.eta_minutes} min`}
-      </p>
+    <section className={`tracking ${order.status === "CANCELLED" ? "is-cancelled" : over ? "is-delivered" : ""}`} aria-live="polite">
+      <div className="tracking-head">
+        <span className="tracking-badge">
+          {order.status === "CANCELLED" ? "Cancelled" : over ? "Completed" : "Live order"}
+        </span>
+        <h2>{STATUS_TEXT[order.status]}</h2>
+        <p className="tracking-meta">
+          <strong>{order.restaurant}</strong> · {rupees(order.total)}
+          {!over && (
+            <span className="eta-inline">
+              <Icon.Clock size={12} /> {order.eta_minutes} min
+            </span>
+          )}
+        </p>
+      </div>
       <ol>
         {steps.map((status) => {
           const at = order.history.find((h) => h.status === status)?.at;
           return (
             <li key={status} className={status === order.status ? "now" : at ? "past" : ""}>
-              {STATUS_TEXT[status]} {at && <time>{clock(at)}</time>}
+              <span className="track-label">{STATUS_TEXT[status]}</span>
+              {at && <time>{clock(at)}</time>}
             </li>
           );
         })}
@@ -62,14 +72,17 @@ function Orders({ latest, onTrack }: { latest: string; onTrack: (order: Order) =
   if (!orders.length) return null;
   return (
     <details className="past" onToggle={(e) => e.currentTarget.open && load()}>
-      <summary>Your orders</summary>
+      <summary>
+        <span>Your orders</span>
+        <span className="count-badge">{orders.length}</span>
+      </summary>
       <ul>
         {orders.map((o) => (
           <li key={o.order_id}>
-            <span>
-              {o.restaurant}
+            <span className="past-main">
+              <strong>{o.restaurant}</strong>
               <small>{o.items.map((i) => `${i.quantity} × ${i.name}`).join(", ")}</small>
-              <small>
+              <small className="past-status">
                 {STATUS_TEXT[o.status]} · {new Date(o.placed_at).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}
               </small>
             </span>
@@ -130,26 +143,42 @@ export function Panel(p: PanelProps) {
 
   return (
     <aside id="panel" tabIndex={-1} className="panel" aria-label="Cart and orders">
-      <button className="quiet only-small close" onClick={p.onClose}>
-        Close
+      <button className="icon-btn only-small close" aria-label="Close" onClick={p.onClose}>
+        <Icon.X size={18} />
       </button>
       {order && <Tracking order={order} onCancel={p.onCancel} onDismiss={p.onDismiss} />}
       {cart && empty && !order && (
-        <div className="empty">
+        <div className="empty-cart">
+          <span className="empty-cart-icon" aria-hidden="true">
+            <Icon.Bag size={28} />
+          </span>
           <h2>Your cart is empty</h2>
-          <p>Add a dish, or tell Genie what you feel like.</p>
+          <p className="muted">Add a dish from the menu, or tell Genie what you feel like eating.</p>
         </div>
       )}
       {!empty && (
-        <section className="cart">
-          <h2 ref={heading} tabIndex={-1}>
-            {pending ? "Check your order" : "Your cart"}
-          </h2>
-          <p className="muted">
-            {cart.restaurant?.name}
-            {cart.eta_minutes && ` · about ${cart.eta_minutes} min`}
-          </p>
-          <ul>
+        <section className={`cart ${pending ? "is-review" : ""}`}>
+          <div className="cart-head">
+            <div>
+              {pending && (
+                <span className="review-badge">
+                  {pending.second ? "Final check" : "Confirm order"}
+                </span>
+              )}
+              <h2 ref={heading} tabIndex={-1}>
+                {pending ? "Check your order" : "Your cart"}
+              </h2>
+              <p className="muted">
+                {cart.restaurant?.name}
+                {cart.eta_minutes && (
+                  <span className="eta-inline">
+                    <Icon.Clock size={12} /> {cart.eta_minutes} min
+                  </span>
+                )}
+              </p>
+            </div>
+          </div>
+          <ul className="cart-lines">
             {cart.items.map((item) => (
               <li key={item.dish_id}>
                 <VegMark type={item.veg_type} />
@@ -172,26 +201,41 @@ export function Panel(p: PanelProps) {
             ))}
           </ul>
           <p className="total">
-            Total <strong>{rupees(cart.total)}</strong>
+            <span>Total</span>
+            <strong>{rupees(cart.total)}</strong>
           </p>
           <Issues items={blocked} tone="bad" />
           <Issues items={cart.warnings} tone="warn" />
           {pending ? (
             <>
-              <p className="muted">
-                Deliver to {p.address && `${p.address}, `}
-                {p.area}. Nothing is ordered until you confirm.
-              </p>
+              <div className="deliver-box">
+                <Icon.Pin size={16} />
+                <div>
+                  <strong>
+                    Deliver to {p.address && `${p.address}, `}
+                    {p.area}
+                  </strong>
+                  <small>Nothing is ordered until you confirm.</small>
+                </div>
+              </div>
               {!p.address && (
                 <p className="notice warn">
-                  Your profile has no flat and street.{" "}
-                  <button className="quiet" onClick={p.onProfile}>
-                    Add your address
-                  </button>
+                  <Icon.Alert size={16} className="notice-icon" />
+                  <span>
+                    Your profile has no flat and street.{" "}
+                    <button className="quiet" onClick={p.onProfile}>
+                      Add your address
+                    </button>
+                  </span>
                 </p>
               )}
-              {pending.second && <p className="notice warn">This is a large order. Please confirm once more.</p>}
-              <button className="primary" disabled={p.busy || blocked.length > 0} onClick={p.onConfirm}>
+              {pending.second && (
+                <p className="notice warn">
+                  <Icon.Alert size={16} className="notice-icon" />
+                  <span>This is a large order. Please confirm once more.</span>
+                </p>
+              )}
+              <button className="primary btn-lg" disabled={p.busy || blocked.length > 0} onClick={p.onConfirm}>
                 {pending.second ? `Yes, order for ${rupees(cart.total)}` : "Place order"}
               </button>
               <button className="quiet" onClick={press(p.onBack)}>
@@ -201,11 +245,11 @@ export function Panel(p: PanelProps) {
           ) : (
             <>
               {onlyLimit ? (
-                <button className="primary" disabled={p.busy} onClick={press(() => p.onReview(cart.total))}>
+                <button className="primary btn-lg" disabled={p.busy} onClick={press(() => p.onReview(cart.total))}>
                   Raise the limit to {rupees(cart.total)} and review
                 </button>
               ) : (
-                <button className="primary" disabled={p.busy || blocked.length > 0} onClick={press(() => p.onReview())}>
+                <button className="primary btn-lg" disabled={p.busy || blocked.length > 0} onClick={press(() => p.onReview())}>
                   Review order
                 </button>
               )}
@@ -218,7 +262,9 @@ export function Panel(p: PanelProps) {
       )}
       {cart && cart.allergens_avoided.length > 0 && (
         <section className="checked">
-          <p className="shield">Checked for {cart.allergens_avoided.map(words).join(", ")}</p>
+          <p className="shield">
+            <Icon.Shield size={14} /> Checked for {cart.allergens_avoided.map(words).join(", ")}
+          </p>
           {cart.chat_allergens.length > 0 && (
             <p className="muted">
               Mentioned in chat: {cart.chat_allergens.map(words).join(", ")}. This also applies to later orders.{" "}
