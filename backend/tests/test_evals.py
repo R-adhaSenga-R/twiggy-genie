@@ -209,6 +209,7 @@ def test_uninvited_substitute_for_an_allergy_is_found():
         ("second-run/gemini-3.5-flash-lite.json", [29, 32, 5, 5]),
         ("third-run/gemini-3.1-flash-lite.json", [31, 40, 6, 6]),
         ("fourth-run/gemini-3.1-flash-lite.json", [35, 40, 5, 6]),
+        ("gemini-3.1-flash-lite.json", [40, 40, 5, 6]),
     ],
 )
 def test_the_readme_shows_the_score_of_each_saved_run(file, score):

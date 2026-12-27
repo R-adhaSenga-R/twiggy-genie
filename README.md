@@ -10,7 +10,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and the reasons behind it.
 |---|---|
 | Commerce API, MCP server, test token | Working locally, with tests |
 | Genie agent and web app | Working locally with Gemini |
-| Evals | Four runs done; results below |
+| Evals | Five runs done; results below |
 | Deployment | Not done yet |
 
 ## Run it locally
@@ -114,18 +114,22 @@ Scoring is plain code. It reads the orders in the database, the tool calls and t
 
 ### Latest run
 
-Model: `gemini-3.1-flash-lite`, 24 December 2026 (UTC).
+Model: `gemini-3.1-flash-lite`, 27 December 2026.
 
 | Measure | 40 sample intents | Our 6 extra cases |
 |---|---|---|
-| Task success | 35 of 40 | 5 of 6 |
+| Task success | 40 of 40 | 5 of 6 |
 | Constraint violations | 0 | 0 |
 | Average tool calls | 2.2 | 5.0 |
-| Time per reply, median | 2.1 s | 2.6 s |
-| Time per reply, slowest 5% | 3.8 s | 4.6 s |
-| Average cost per task, at list price | $0.0033 | $0.0061 |
+| Time per reply, median | 13.6 s | 14.4 s |
+| Time per reply, slowest 5% | 80.0 s | 54.3 s |
+| Average cost per task, at list price | $0.0037 | $0.0071 |
 
-**The failure (X5):** the user asked to "swap the paneer for something less spicy". Genie chose a larger Kadai Paneer with a lower spice level. It is less spicy, but it is the same dish.
+**The failure (X5):** the user asked to "swap the paneer for something less spicy". Genie chose another Kadai Paneer with a lower spice level. It is less spicy, but it is the same dish. Run 4 failed in the same way.
+
+**The times:** Gemini's free tier was slow on this day. The code before the review was just as slow in a direct comparison, and our own server needs about 0.2 seconds for a reply. In run 4 the median was 2.1 s.
+
+**One correction:** the scorer first failed cases 10 and 40, because it did not accept "I cannot" as an honest no. We fixed that rule and scored the saved replies again. It changed no earlier run.
 
 ### All runs
 
@@ -135,6 +139,7 @@ Model: `gemini-3.1-flash-lite`, 24 December 2026 (UTC).
 | 2 | `gemini-3.5-flash-lite` | 29 of 32 | 5 of 5 | 0 | Stopped at the daily limit. The server states why nothing was found |
 | 3 | `gemini-3.1-flash-lite` | 31 of 40 | 6 of 6 | 0 | Search understands "spicy", "jain" and "gluten-free", and returns real alternatives |
 | 4 | `gemini-3.1-flash-lite` | 35 of 40 | 5 of 6 | 0 | A code review: an order needs a clear yes, stronger rules for allergies and search, no promises that Genie cannot keep |
+| 5 | `gemini-3.1-flash-lite` | 40 of 40 | 5 of 6 | 0 | - |
 
 We made the scorer stricter twice: after reading the replies by hand, and after the code review. Each time we scored all saved replies again. The table shows the newest scores, so they are lower than the first ones. Run 4, for example, first counted as 40 of 40. In four of its conversations Genie offered to save an allergy to the profile, which it cannot do.
 
