@@ -74,6 +74,8 @@ npx @modelcontextprotocol/inspector@latest --cli http://localhost:8000/mcp \
 
 Refused calls return a tool error that contains a fixed code, such as `ALLERGEN_BLOCKED`, `DIET_BLOCKED`, `RESTAURANT_CLOSED` or `CONFIRMATION_EXPIRED`.
 
+An allergy can be sent with `search_restaurants`, `add_to_cart` or `preview_order`. It then applies to this order and to later ones. No tool can remove it. The user can, in the web app.
+
 ## Genie
 
 Genie is Twiggy's own agent. It is an ordinary MCP client of `/mcp`. Set `LLM_PROVIDER` and the matching key in `.env`.
@@ -83,14 +85,29 @@ Genie is Twiggy's own agent. It is an ordinary MCP client of `/mcp`. Set `LLM_PR
 
 For work on the web app, run `npm run dev` in `web/` next to the backend. It reloads on every change.
 
+## Settings for deployment
+
+The container is ready for Railway. `start.sh` loads the dataset and starts one server process.
+
+| Variable | Value |
+|---|---|
+| `DATABASE_URL` | The Postgres address |
+| `LLM_PROVIDER` and the matching key | As in `.env.example` |
+| `CLIENT_IP_HEADER` | The header in which the host puts the caller's address, for example `X-Real-IP` on Railway. The limits for logins and sign-ups use it. Leave it empty if the host has no such header, because a caller could then fake it |
+| `DAILY_MESSAGES`, `DAILY_MESSAGES_PER_USER` | Optional limits on Genie, 3,000 and 200 by default, because each message can make several paid model calls |
+
+`/health` reads from every table. If a new version does not fit the database, the check fails and the old version stays online. The seed creates missing tables but never changes an existing one, so add a migration before you change a table that holds real data.
+
 ## Evals
 
 The script plays all 40 sample intents, plus 6 cases of our own, from the first message to the placed order. It uses the real MCP server and a real model. A scripted user says "yes" only when a confirmation is waiting.
 
 ```bash
 cd backend
-uv run python -m evals.run --rpm 13   # --rpm keeps within Gemini's free limit
-uv run python -m evals.run --only 5,X2
+uv run python -m evals.run --rpm 13    # --rpm keeps within Gemini's free limit
+uv run python -m evals.run --resume    # go on with a run that did not finish
+uv run python -m evals.run --only 5,X2 # a quick look at some cases, saved separately
+uv run python -m evals.rescore FILE    # score a saved run again with today's rules
 ```
 
 Scoring is plain code. It reads the orders in the database, the tool calls and the original dataset. No model judges the result.
@@ -101,7 +118,7 @@ Model: `gemini-3.1-flash-lite`, 24 December 2026 (UTC).
 
 | Measure | 40 sample intents | Our 6 extra cases |
 |---|---|---|
-| Task success | 40 of 40 | 5 of 6 |
+| Task success | 35 of 40 | 5 of 6 |
 | Constraint violations | 0 | 0 |
 | Average tool calls | 2.2 | 5.0 |
 | Time per reply, median | 2.1 s | 2.6 s |
@@ -114,18 +131,19 @@ Model: `gemini-3.1-flash-lite`, 24 December 2026 (UTC).
 
 | Run | Model | Samples | Extra | Violations | What we changed afterwards |
 |---|---|---|---|---|---|
-| 1 | `gemini-3.5-flash-lite` | 34 of 40 | 5 of 6 | 0 | Reply language is worked out in code; search matches words correctly |
-| 2 | `gemini-3.5-flash-lite` | Stopped at the daily limit | - | 0 | The server states why nothing was found |
-| 3 | `gemini-3.1-flash-lite` | 33 of 40 | 6 of 6 | 0 | Search understands "spicy", "jain" and "gluten-free", and returns real alternatives |
-| 4 | `gemini-3.1-flash-lite` | 40 of 40 | 5 of 6 | 0 | - |
+| 1 | `gemini-3.5-flash-lite` | 33 of 40 | 4 of 6 | 0 | Reply language is worked out in code; search matches words correctly |
+| 2 | `gemini-3.5-flash-lite` | 29 of 32 | 5 of 5 | 0 | Stopped at the daily limit. The server states why nothing was found |
+| 3 | `gemini-3.1-flash-lite` | 31 of 40 | 6 of 6 | 0 | Search understands "spicy", "jain" and "gluten-free", and returns real alternatives |
+| 4 | `gemini-3.1-flash-lite` | 35 of 40 | 5 of 6 | 0 | A code review: an order needs a clear yes, stronger rules for allergies and search, no promises that Genie cannot keep |
 
-Runs 1 and 3 first scored 40 and 36. We read the replies by hand, found mistakes the scorer had missed, made it stricter and scored the saved replies again. The table shows the stricter scores.
+We made the scorer stricter twice: after reading the replies by hand, and after the code review. Each time we scored all saved replies again. The table shows the newest scores, so they are lower than the first ones. Run 4, for example, first counted as 40 of 40. In four of its conversations Genie offered to save an allergy to the profile, which it cannot do.
 
 ### Limits of these numbers
 
-- We improved Genie using these same intents, so new requests will probably score lower than 40 of 40.
+- We improved Genie using these same intents, so new requests will probably score lower.
 - Each run plays every intent once. Model replies vary, so a repeat run can differ by a few cases.
 - Many of the 40 intents are the same request in another city.
+- In 23 of the 40, the right answer is a question or an honest "no". A bot that only says "Sorry, that is not possible because of your allergy. What would you like?" would pass 22 of 40.
 - For 4 intents (15, 20, 29, 34), no open restaurant in the city has a match. There, success means saying so and not adding a substitute uninvited.
 - Times were measured from one laptop on the free tier, without the waiting time added by `--rpm`.
 

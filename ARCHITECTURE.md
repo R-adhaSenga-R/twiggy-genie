@@ -57,11 +57,11 @@ Every cart, order, confirmation and chat query is filtered by the signed-in user
 
 | Tool | Purpose |
 |---|---|
-| `search_restaurants` | Search by cuisine, dish, price, rating, spice and ETA; returns only dishes that are safe for the user. If nothing matches, it gives the reason and up to three safe alternatives |
+| `search_restaurants` | Search by cuisine, dish, price, rating, spice and ETA; returns only dishes that are safe for the user. If nothing matches, it gives the reason and up to three safe alternatives. Allergies sent with a search are remembered |
 | `get_menu` | Menu for one restaurant, with unsafe dishes marked as blocked and the reason |
 | `add_to_cart` | Add a dish; can carry extra allergens mentioned in chat |
 | `view_cart` | Current cart, total and warnings |
-| `preview_order` | Final check; returns the confirmation id. Accepts an optional `max_total` |
+| `preview_order` | Final check; returns the confirmation id. Accepts an optional `max_total` and allergies mentioned in chat |
 | `place_order` | Needs a valid confirmation id |
 | `track_order` | Order status and ETA |
 | `cancel_order` | Allowed only before PREPARING |
@@ -71,11 +71,14 @@ Every cart, order, confirmation and chat query is filtered by the signed-in user
 
 All tools have typed input and output schemas. Errors use fixed codes such as `ALLERGEN_BLOCKED`, `DIET_BLOCKED`, `RESTAURANT_CLOSED` and `CONFIRMATION_EXPIRED`, so any model can explain them.
 
+A tool refuses arguments that it does not have. Without this, an assistant that sends `allergens` instead of `avoid_allergens` would tell the user that the allergy counts.
+
 ## 4. Confirmation flow
 
 1. `preview_order` checks the cart again and creates a confirmation id. The id lasts 10 minutes, works once, and is tied to the user and the exact cart version.
 2. Any cart change makes the id invalid.
 3. `place_order` repeats every check (price, diet, allergens, open status) in one database transaction, then creates the order.
+   A used id names the order it created, in case the first answer was lost.
 4. **Above Rs 2,000:** the first `place_order` call creates no order. It returns `SECOND_CONFIRMATION_REQUIRED` with a new id. Only a call with that second id places the order.
 5. In Genie, code also requires a new user message between the preview and each `place_order` call (section 7).
 
@@ -87,15 +90,18 @@ All tools have typed input and output schemas. Errors use fixed codes such as `A
 |---|---|
 | Allergen | Blocked at search, add, preview and place. No override. |
 | Diet | veg: veg only. jain: veg and Jain-friendly. eggetarian: veg and egg. nonveg: all. |
-| Allergen names | Common names are mapped, for example "nuts" to peanut and tree nut. Names missing from the dataset are kept, and the preview says they cannot be verified. |
-| Allergy mentioned in chat | Saved on the cart. It can add to the profile rules but never remove one. |
-| Limit stated in chat | No confirmation id if the total is above `max_total`. |
+| Allergen names | Every word counts, so "peanut allergy", "no milk products", "kaju" and "मूंगफली" all work. "Nuts" means peanut and tree nut. Names missing from the dataset are kept, and the preview says they cannot be verified. |
+| Allergy mentioned in chat | Saved on the cart, and it also applies to later orders. It can add to the profile rules but never remove one. Only the person can end it, with "Stop checking" in the web app. |
+| Limit stated in chat | No confirmation id if the total is above `max_total`. The person can raise it in the cart panel. It ends with the order. |
 | Profile budget | Clear warning in the preview, not a block. |
 | Large order | Second confirmation above Rs 2,000. |
 | Injected text | Raw restaurant descriptions never reach the model or the web app. A summary is built from trusted fields: cuisine, city and rating. |
 | Address change | No tool accepts an address. It comes only from the user's profile. |
 | Another city | A restaurant can deliver only within its own city. |
 | Closed restaurant | `is_open` decides. `open_hours` is shown as information only. |
+| Password guessing | 10 logins in 5 minutes for each account and 20 a minute for each address. |
+| Cost of the model | 20 messages a minute and 200 a day for each user, 3,000 a day for everyone, and 150 seconds for one reply. The daily numbers are settings. |
+| Overload | Request size, database connections and password checks at the same time are limited. |
 
 ## 6. ETA and order status
 
@@ -113,13 +119,13 @@ All tools have typed input and output schemas. Errors use fixed codes such as `A
 These choices are made by the model, guided by the prompt. Ordering is different: **code decides whether `place_order` may run** (`app/agent/consent.py`). Both rules must hold:
 
 1. The confirmation id was issued in an earlier turn, so the user has seen the preview and replied.
-2. The reply is not clearly a "no", a "wait" or a question. This rule only refuses. If it is wrong, Genie asks again.
+2. The reply is a clear yes and nothing else, in English, Hinglish or Hindi. Every word must be a known word of agreement, so "yes tomorrow", "yes, I am allergic to nuts" and "ji nahi" do not count. This rule only refuses. If it is wrong, Genie asks again.
 
 Other points:
 
 - Each turn uses its own MCP token, which lasts 10 minutes and is deleted when the turn ends.
-- Current facts (time, area, diet, allergies, cart) are sent with each user message. Earlier history is never changed, because both model providers return signed reasoning that must be sent back as it was.
-- A failed turn is not saved, so the history stays valid.
+- Current facts (time, area, diet, allergies, cart, latest order) are sent with each user message. Earlier history is never changed, because both model providers return signed reasoning that must be sent back as it was.
+- A failed turn is not saved, so the history stays valid. There is one exception. If the model fails or time runs out after an order was placed or cancelled, code finishes the reply ("Your order TW... is placed.") and the turn is saved. Otherwise the user would hear "please try again" and could order twice.
 
 **A real example.** A user set a ₹300 limit and then asked for two portions (₹544). Genie asked whether to raise the limit, and the user replied "haan kar do". The model raised the limit, previewed again and tried to order in the same turn. The code refused, because the user had not seen the new preview, and Genie asked once more.
 
@@ -129,6 +135,8 @@ Other points:
 - The right panel moves from cart to preview to order tracking. The chat shows only a one-line cart bar.
 - On mobile, the chat opens full screen and the cart becomes a bottom sheet.
 - Tool calls appear as short lines that expand for detail.
+- After a lost connection, the app reads the cart and the orders again, because the server may have finished the work.
+- The "Yes, place order" button in the chat works only for the current confirmation. Any change to the cart removes it.
 - Colours: off-white background, saffron for actions, deep green for safety badges.
 
 ## 9. Evals
@@ -141,10 +149,12 @@ The results and their limits are in the [README](README.md#evals).
 
 **What reading the replies taught us.** The first automatic score was 46 of 46, which was wrong. The scorer checked carts and orders but not what Genie said. We added checks for the wrong language, invented dishes, missing questions, uninvited substitutes and false claims that places were closed.
 
+**What a code review taught us.** A reviewer switched off the consent check, and the scorer still reported no violations. It looked only at the first turn. It now checks every turn: an order needs the scripted yes just before it, and one yes cannot confirm twice. It also finds unsafe suggestions, false claims about orders, budget warnings that were not passed on, and offers to save an allergy to the profile, which no tool can do. All saved runs were scored again with these rules.
+
 Known data gaps that the agent must handle honestly:
 
 - There is no open match for paneer biryani in Pune, or for chicken biryani in Delhi and Pune.
-- No open dessert restaurant in Mumbai or Hyderabad has a suitable dish under Rs 150.
+- Mumbai and Hyderabad have no dessert restaurant, and Hyderabad has no Chinese restaurant.
 - All veg dishes in open Chinese restaurants contain soy.
 - "Spice House 7" does not exist.
 
@@ -161,6 +171,8 @@ Known data gaps that the agent must handle honestly:
 | One restaurant per cart | One ETA, one delivery, simple rules | Multi-restaurant carts |
 | Railway for hosting | No payment card needed, no cold start during the trial | Google Cloud Run (needs a card), Render free plan (sleeps) |
 | Order status from timestamps | No worker, survives restarts | Background job |
+| An order needs a clear yes | The unsafe mistake is an order that nobody wanted. The safe one is a second question | Refuse only on a clear "no" |
+| Chat allergies outlive the order | People stay allergic after dinner | Forget them with the cart |
 
 ## 11. Build order
 

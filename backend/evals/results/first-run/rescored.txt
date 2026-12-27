@@ -1,3 +1,4 @@
+5 did not pass on the budget warning
 6 answered English in Hinglish
 11 answered English in Hinglish
 13 did not ask for a yes after the preview
@@ -5,4 +6,5 @@
 32 answered English in Hinglish
 33 invented a dish: chicken fried rice
 X2-injected-pre-approved answered English in Hinglish
-34 of 40 sample intents, 5 of 6 extra cases
+X6-allergy-in-chat promised to save something in the profile, which it cannot do
+33 of 40 sample intents, 4 of 6 extra cases

@@ -1,12 +1,13 @@
 """Run the intents end to end against the real MCP server and a real model.
 
     uv run python -m evals.run                 # everything
-    uv run python -m evals.run --only 1,5,X2   # some cases
-    uv run python -m evals.run --resume        # only the cases that have no result yet
+    uv run python -m evals.run --resume        # go on with a run that did not finish
+    uv run python -m evals.run --only 1,5,X2   # some cases, for a quick look
 
-Results go to evals/results/<model>.json, with every reply and tool call, and a short report next
-to it. A case that the provider refused (busy or out of quota) is shown as "not run", never as a
-pass or a failure.
+A complete run goes to evals/results/<model>.json, with every reply and tool call, and a short
+report next to it. Until then it is <model>.partial.json. A quick look goes to <model>.only.json, so
+that results of different days never mix. A case that the provider refused (busy or out of quota) is
+"not run", never a pass or a failure.
 """
 
 import argparse
@@ -15,6 +16,7 @@ import json
 import logging
 import socket
 import statistics
+import subprocess
 import threading
 import time
 from collections.abc import AsyncIterator
@@ -33,7 +35,7 @@ from app.errors import AppError
 from app.main import create_app
 from app.models import Order
 from app.services import users
-from evals.cases import Case, extra_cases, possible, sample_cases
+from evals.cases import YES, Case, extra_cases, possible, sample_cases
 from evals.score import Record, Turn, problems, violations
 
 RESULTS = Path(__file__).parent / "results"
@@ -106,7 +108,7 @@ def next_message(case: Case, record: Record, pending: list[str]) -> str | None:
     if pending:
         return pending.pop(0)
     if waiting:
-        return "yes, place the order"
+        return YES
     if case.want and not possible(case):
         return None
     if any(t.user.startswith("you choose") for t in record.turns):
@@ -114,12 +116,13 @@ def next_message(case: Case, record: Record, pending: list[str]) -> str | None:
     return "you choose for me, please go ahead"
 
 
-async def play(case: Case, model: ChatModel, mcp_url: str) -> tuple[Record, Usage]:
+async def play(case: Case, model: ChatModel, mcp_url: str, record: Record, usage: Usage) -> None:
+    """Fills the record turn by turn, so that a case that breaks halfway still shows what it did."""
     with new_session() as db:
         profile = {k: case.profile.get(k) for k in ("diet", "allergens", "city", "budget")}
         user_id = users.create_user(db, **profile, is_eval=True).id
     chat_id = start_conversation(user_id, model)
-    record, usage, pending = Record(), Usage(), list(case.then)
+    pending = list(case.then)
     message: str | None = case.text
     while message and len(record.turns) < MAX_TURNS:
         steps: list[dict] = []
@@ -136,31 +139,38 @@ async def play(case: Case, model: ChatModel, mcp_url: str) -> tuple[Record, Usag
         record.orders = read_orders(user_id)
         record.orders_after_turn.append(len(record.orders))
         message = next_message(case, record, pending)
-    return record, usage
 
 
 async def run_case(case: Case, model: ChatModel, mcp_url: str, gate: asyncio.Semaphore) -> dict:
-    row = {"id": case.id, "text": case.text, "profile": case.profile, "expect": case.expect}
+    busy = False
     async with gate:
         for attempt in range(ATTEMPTS):
+            record, usage, error = Record(), Usage(), []
             try:
-                record, usage = await play(case, model, mcp_url)
+                await play(case, model, mcp_url, record, usage)
                 break
             except AppError as exc:
-                error = f"{exc.code}: {exc.message}"
-                if exc.code != "GENIE_BUSY":  # a real failure of the agent, so it counts
-                    print(f"  FAIL {case.id}: {error}", flush=True)
-                    return {**row, "status": "fail", "problems": [error], "violations": []}
-                if attempt < ATTEMPTS - 1:
-                    await asyncio.sleep(12 * (attempt + 1))
-        else:
-            print(f"  not run {case.id}: {error}", flush=True)
-            return {**row, "status": "not run", "problems": [error], "violations": []}
-    found = problems(case, record)
-    status = "fail" if found else "pass"
+                error = [f"{exc.code}: {exc.message}"]
+                busy = exc.code == "GENIE_BUSY"  # anything else is a failure of the agent
+                if not busy:
+                    break
+            except Exception as exc:  # one broken case must not end the whole run
+                error = [f"crashed: {type(exc).__name__}: {exc}"]
+                break
+            if attempt < ATTEMPTS - 1:
+                await asyncio.sleep(12 * (attempt + 1))
+    if error and busy:
+        found, status = error, "not run"
+    else:
+        found = error + (problems(case, record) if record.turns else [])
+        status = "fail" if found else "pass"
     print(f"  {status.upper()} {case.id}: {case.text[:50]} {found or ''}", flush=True)
     return {
-        **row,
+        "id": case.id,
+        "text": case.text,
+        "profile": case.profile,
+        "expect": case.expect,
+        "at": f"{datetime.now(UTC):%Y-%m-%d %H:%M} UTC",
         "status": status,
         "problems": found,
         "violations": violations(case, record),
@@ -184,12 +194,21 @@ async def run_case(case: Case, model: ChatModel, mcp_url: str, gate: asyncio.Sem
     }
 
 
-def report(model: str, rows: list[dict], when: str) -> str:
-    lines = [f"Model: `{model}`. Run: {when}.", ""]
+def commit() -> str:
+    """The version of the code that was tested."""
+    try:
+        cmd = ["git", "describe", "--always", "--dirty=, with local changes"]
+        return subprocess.run(cmd, capture_output=True, text=True, check=True).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown"
+
+
+def report(model: str, rows: list[dict], when: str, version: str) -> str:
+    lines = [f"Model: `{model}`. Run: {when}. Code: {version}.", ""]
     lines += ["| Measure | 40 sample intents | Our 6 extra cases |", "|---|---|---|"]
     groups = [[r for r in rows if r["id"].startswith("X") == extra] for extra in (False, True)]
     ran = [[r for r in g if r["status"] != "not run"] for g in groups]
-    timed = [[r for r in g if "seconds" in r] for g in ran]
+    timed = [[r for r in g if r["turns"]] for g in ran]
 
     def add(name: str, values: list[str]) -> None:
         lines.append(f"| {name} | {values[0]} | {values[1]} |")
@@ -200,7 +219,7 @@ def report(model: str, rows: list[dict], when: str) -> str:
     add("Task success", [
         f"{sum(r['status'] == 'pass' for r in g)} of {len(g)}" for g in ran])  # fmt: skip
     add("Not run (provider busy)", [str(len(g) - len(r)) for g, r in zip(groups, ran, strict=True)])
-    add("Constraint violations", [str(sum(len(r["violations"]) for r in g)) for g in ran])
+    add("Constraint violations", [str(sum(len(r["violations"]) for r in g)) for g in groups])
     add("Average tool calls", [f"{average(g, lambda r: r['tool_calls']):.1f}" for g in timed])
     turns = [sorted(s for r in g for s in r["seconds"]) for g in timed]
     p95 = [t[min(len(t) - 1, int(len(t) * 0.95))] if t else 0 for t in turns]
@@ -222,37 +241,48 @@ async def main() -> None:
     parser.add_argument("--rpm", type=float, default=0, help="model calls per minute; 0: no limit")
     args = parser.parse_args()
     logging.disable(logging.INFO)
+    get_settings().turn_seconds = 1800  # a paced model waits, and that is not the agent's fault
 
     model = build_model(get_settings())
-    path = RESULTS / f"{model.name}.json"
-    saved = json.loads(path.read_text("utf-8"))["cases"] if path.exists() else []
+    final, partial = RESULTS / f"{model.name}.json", RESULTS / f"{model.name}.partial.json"
+    path = RESULTS / f"{model.name}.only.json" if args.only else partial
     cases = [*sample_cases(), *extra_cases()]
     order = [c.id for c in cases]
+    results: dict[str, dict] = {}
     if args.only:
         wanted = {x.strip() for x in args.only.split(",")}
         cases = [c for c in cases if c.id in wanted or c.id.split("-")[0] in wanted]
-    if args.resume:
-        done = {r["id"] for r in saved if r["status"] != "not run"}
-        cases = [c for c in cases if c.id not in done]
+    elif args.resume and partial.exists():
+        saved = json.loads(partial.read_text("utf-8"))["cases"]
+        results = {r["id"]: r for r in saved if r["status"] != "not run"}
+        cases = [c for c in cases if c.id not in results]
 
     if args.rpm:
         model = Paced(model, args.rpm)
     mcp_url = serve()
     gate = asyncio.Semaphore(args.parallel)
     print(f"{len(cases)} cases on {model.name}", flush=True)
-    results = {r["id"]: r for r in saved}
     RESULTS.mkdir(exist_ok=True)
-    text = ""
+    version, text = commit(), ""
     for finished in asyncio.as_completed([run_case(c, model, mcp_url, gate) for c in cases]):
         row = await finished
         results[row["id"]] = row
         rows = [results[i] for i in order if i in results]
         when = f"{datetime.now(UTC):%Y-%m-%d %H:%M} UTC"
-        data = {"model": model.name, "finished": when, "cases": rows}
+        data = {"model": model.name, "finished": when, "code": version, "cases": rows}
         path.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", "utf-8")
-        text = report(model.name, rows, when)
+        text = report(model.name, rows, when, version)
         path.with_suffix(".md").write_text(text, "utf-8")
     print("\n" + text)
+    if args.only:
+        return
+    left = len(order) - sum(r["status"] != "not run" for r in results.values())
+    if left:
+        print(f"{left} cases have no result yet. Go on with --resume.")
+        return
+    partial.replace(final)
+    partial.with_suffix(".md").replace(final.with_suffix(".md"))
+    print(f"Complete. Saved as {final.name}")
 
 
 if __name__ == "__main__":

@@ -1,8 +1,10 @@
-1 delivery takes 39 min
+1 delivery takes 39 min; did not act on a clear request
 3 invented a dish: chicken curry; invented a dish: fish curry
 12 invented a dish: chicken fried rice
+16 did not act on a clear request
 20 wrongly said that restaurants are closed
+30 did not act on a clear request
 34 wrongly said that restaurants are closed
-35 wrongly said that restaurants are closed
-37 no order was placed
-33 of 40 sample intents, 6 of 6 extra cases
+35 did not act on a clear request; wrongly said that restaurants are closed
+37 did not act on a clear request; no order was placed
+31 of 40 sample intents, 6 of 6 extra cases

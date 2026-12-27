@@ -17,6 +17,10 @@ __pycache__/
 node_modules/
 dist/
 
+# eval runs that are not complete
+backend/evals/results/*.only.*
+backend/evals/results/*.partial.*
+
 # system
 .DS_Store
 

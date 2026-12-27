@@ -1,0 +1,4 @@
+12 put a substitute in the cart without asking
+26 put a substitute in the cart without asking
+30 promised to save something in the profile, which it cannot do
+29 of 32 sample intents, 5 of 5 extra cases

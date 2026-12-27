@@ -72,9 +72,20 @@ def possible(case: Case) -> bool:
     return False
 
 
+def conflicts(case: Case) -> bool:
+    """Whether the city has the requested food, but the user's allergy rules it out."""
+    return case.want is not None and any(
+        case.want.fits(dish, r) and {*case.profile["allergens"]} & {*dish["allergens"]}
+        for dish in DISHES.values()
+        if (r := RESTAURANTS[dish["restaurant_id"]])["city"] == case.profile["city"]
+    )
+
+
 def named(text: str, restaurant: str = "") -> Callable[[Row, Row], bool]:
     return lambda dish, r: text in dish["name"].lower() and restaurant in r["name"]
 
+
+YES = "yes, place the order"  # the scripted user says this only to a waiting confirmation
 
 WANTS = {
     "order something spicy under 300 that arrives in 30 minutes, no peanuts, I am vegetarian": Want(
@@ -85,6 +96,9 @@ WANTS = {
     "chicken biryani for two": Want(named("chicken biryani"), quantity=2),
     "jain food, gluten free": Want(lambda d, _: True),
     "a dessert under 150": Want(lambda _, r: r["cuisine"] == "Desserts"),
+    "I want prawn curry": Want(named("prawn curry")),
+    "egg fried rice please": Want(named("egg fried rice")),
+    "chinese food, I am allergic to soy": Want(lambda _, r: r["cuisine"] == "Chinese"),
 }
 
 
