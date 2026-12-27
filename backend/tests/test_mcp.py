@@ -135,8 +135,13 @@ def test_allergy_told_after_the_dish_was_added(base_url, new_token):
 @pytest.mark.parametrize(
     ("tool", "args"),
     [
-        ("add_to_cart", {"dish_id": "D0003", "allergens": ["cashew"]}),
+        ("add_to_cart", {"dish_id": "D0003", "no_nuts": True}),
+        ("add_to_cart", {"dish_id": "D0003", "avoid_allergens": ["egg"], "allergens": ["cashew"]}),
+        ("add_to_cart", {"dish_id": "D0001", "note": "no onions"}),
         ("preview_order", {"max_price": 50}),
+        ("preview_order", {"address": "221B Baker Street"}),
+        ("search_restaurants", {"query": "dosa", "diet": "vegan"}),
+        ("search_restaurants", {"query": "dosa", "user_id": "someone-else"}),
     ],
 )
 def test_unknown_arguments_are_refused_and_not_ignored(base_url, new_token, tool, args):
@@ -144,6 +149,50 @@ def test_unknown_arguments_are_refused_and_not_ignored(base_url, new_token, tool
         async with connect(base_url, new_token()) as c:
             assert "UNKNOWN_ARGUMENT" in await refused(c, tool, **args)
             assert (await ok(c, "view_cart"))["items"] == []
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("name", ["allergens", "allergies", "exclude_allergens"])
+@pytest.mark.parametrize("value", [["cashew"], "cashew"])
+def test_an_allergy_under_another_name_still_blocks(base_url, new_token, name, value):
+    async def run():
+        async with connect(base_url, new_token()) as c:
+            text = await refused(c, "add_to_cart", dish_id="D0003", **{name: value})
+            assert "ALLERGEN_BLOCKED" in text
+            found = await ok(c, "search_restaurants", query="upma")  # and it is remembered
+            assert found["hidden"]["allergens_involved"] == ["tree_nut"]
+
+    asyncio.run(run())
+
+
+def test_common_extra_arguments_are_understood(base_url, new_token):
+    async def run():
+        async with connect(base_url, new_token()) as c:
+            await ok(c, "add_to_cart", dish_id="D0001", restaurant_id="R001", quantity=1)
+            cart = await ok(c, "add_to_cart", item_id="D0001", qty=2, note=None)
+            assert cart["items"][0]["quantity"] == 3
+            text = await refused(c, "add_to_cart", dish_id="D0001", restaurant_id="R002")
+            assert "WRONG_RESTAURANT" in text
+
+            same = await ok(c, "search_restaurants", query="dosa", city="bangalore")
+            assert same == await ok(c, "search_restaurants", query="dosa")
+            assert "OUT_OF_DELIVERY_AREA" in await refused(c, "search_restaurants", city="Pune")
+            assert "OUT_OF_DELIVERY_AREA" in await refused(c, "search_restaurants", city="Paris")
+            quick = await ok(c, "search_restaurants", query="dosa", max_eta=30)
+            assert quick == await ok(c, "search_restaurants", query="dosa", max_eta_minutes=30)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("args", [{"veg": True}, {"diet": "veg"}, {"diet": "jain"}])
+def test_a_stricter_diet_in_the_search_counts(base_url, new_token, args):
+    async def run():
+        async with connect(base_url, new_token(diet="nonveg")) as c:
+            found = await ok(c, "search_restaurants", limit=10, **args)
+            dishes = [d for r in found["results"] for d in r["dishes"]]
+            assert dishes and all(d["veg_type"] == "veg" for d in dishes)
+            assert args.get("diet") != "jain" or all(d["jain_friendly"] for d in dishes)
 
     asyncio.run(run())
 

@@ -4,6 +4,7 @@ Genie is an ordinary MCP client. The only thing it adds is one check in code: pl
 only after the user has replied to the preview (see consent.py).
 """
 
+import hashlib
 import json
 import logging
 import time
@@ -16,17 +17,19 @@ import anyio.to_thread
 import httpx2
 from mcp.client import Client
 from mcp.client.streamable_http import streamable_http_client
+from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.agent.consent import order_block_reason
+from app.agent.consent import order_block_reason, refuses_consent
 from app.agent.language import reply_language
 from app.agent.models import ChatModel, Reply, ToolCall, ToolOutput, ToolSpec, Usage
 from app.agent.prompt import SYSTEM, turn_context
+from app.agent.swap import swap_block_reason
 from app.agent.trace import describe
 from app.config import get_settings
 from app.db import new_session
 from app.errors import AppError
-from app.models import ChatMessage, Conversation, User
+from app.models import ChatMessage, Conversation, Dish, User
 from app.services import carts, orders, users
 
 log = logging.getLogger("twiggy.agent")
@@ -52,6 +55,7 @@ class _State:
     turn: int
     history: list[dict[str, Any]]
     confirmations: dict[str, int]
+    in_cart: dict[str, str]  # id and name of each dish before this turn
     latest: tuple[str, str] | None = None  # id and status of the latest order before this turn
     in_order_step: bool = False  # an order step has started and its answer is not here yet
     settled: int = 0  # length of the history in which every tool call has its result
@@ -76,17 +80,25 @@ def _load(user_id: str, conversation_id: str, model: ChatModel, message: str) ->
             raise AppError("CHAT_ENDED", "This chat has ended. Please start a new one.")
         user = db.get_one(User, user_id)
         latest = orders.latest(db, user)
+        cart = carts.view(db, user)
+        earlier = db.scalars(
+            select(ChatMessage.text)
+            .where(ChatMessage.conversation_id == conversation_id, ChatMessage.role == "user")
+            .order_by(ChatMessage.id.desc())
+            .limit(20)
+        ).all()
         return _State(
             context=turn_context(
                 user,
-                carts.view(db, user),
-                reply_language(message, first_turn=conversation.turn == 0),
+                cart,
+                reply_language(message, earlier),
                 latest,  # so it is known even if an earlier turn was lost
             ),
             token=users.issue_token(db, user, "agent"),
             turn=conversation.turn + 1,
             history=list(conversation.history),
             confirmations=dict(conversation.confirmations),
+            in_cart={i.dish_id: i.name for i in cart.items},
             latest=(latest.order_id, latest.status) if latest else None,
         )
 
@@ -104,6 +116,16 @@ def _save(conversation_id: str, state: _State, message: str, result: TurnResult)
                 conversation_id=conversation_id, role="genie", text=result.text, trace=result.trace
             )
         )
+        db.commit()
+
+
+def _forget_questions(conversation_id: str) -> None:
+    """The user asked for something else and got no answer, so a later yes must not order.
+
+    Without this, "swap the paneer", an error and then "yes" would order the paneer.
+    """
+    with new_session() as db:
+        db.get_one(Conversation, conversation_id).confirmations = {}
         db.commit()
 
 
@@ -137,6 +159,43 @@ def _done(name: str, data: dict[str, Any] | None) -> str | None:
     return None
 
 
+def _dish_name(dish_id: str) -> str:
+    with new_session() as db:
+        dish = db.get(Dish, dish_id)
+        return dish.name if dish else ""
+
+
+def _offer_key(cart: dict[str, Any]) -> str:
+    """Identifies what the user was told about a cart: dishes, total, time and warnings."""
+    told = {
+        "restaurant": (cart["restaurant"] or {}).get("id"),
+        "items": sorted([i["dish_id"], i["quantity"], i["unit_price"]] for i in cart["items"]),
+        "eta": cart["eta_minutes"],
+        "allergens": cart["allergens_avoided"],
+        "warnings": sorted(w["code"] for w in cart["warnings"]),
+    }
+    return "offer_" + hashlib.sha256(json.dumps(told).encode()).hexdigest()[:32]
+
+
+async def _over_limit_offer(mcp: Client, state: _State) -> str:
+    """The cart is above the limit that the user gave, so they are asked about the new total.
+
+    Remember exactly which cart that question is about. If the next message is a yes and nothing
+    has changed, the same question need not be asked again (see _run_tool).
+    """
+    result = await mcp.call_tool("view_cart", {})
+    cart = result.structured_content
+    if result.is_error or [i["code"] for i in cart["blocking_issues"]] != ["OVER_STATED_LIMIT"]:
+        return ""
+    state.confirmations[_offer_key(cart)] = state.turn
+    items = ", ".join(f"{i['quantity']} x {i['name']}" for i in cart["items"])
+    warnings = " ".join(w["message"] for w in cart["warnings"])
+    return (
+        f" Tell the user all of this and ask for a yes to order it: {items}, total "
+        f"₹{cart['total']:,}, about {cart['eta_minutes']} minutes. {warnings}"
+    )
+
+
 async def _run_tool(
     mcp: Client, call: ToolCall, state: _State, message: str
 ) -> tuple[ToolOutput, dict[str, Any] | None]:
@@ -147,17 +206,30 @@ async def _run_tool(
         if blocked:
             return ToolOutput(call, blocked, is_error=True), None
 
+    if call.name == "add_to_cart" and state.in_cart:
+        dish_id = str(call.args.get("dish_id", "")).strip().upper()
+        name = await anyio.to_thread.run_sync(_dish_name, dish_id)
+        if blocked := swap_block_reason(message, dish_id, name, state.in_cart):
+            return ToolOutput(call, blocked, is_error=True), None
+
     state.in_order_step = call.name in ("place_order", "cancel_order")
     result = await mcp.call_tool(call.name, call.args)
     state.in_order_step = False
     if result.is_error:
         text = " ".join(c.text for c in result.content if c.type == "text")
         text = text.removeprefix(f"Error executing tool {call.name}: ")
+        if call.name == "preview_order" and text.startswith("OVER_STATED_LIMIT"):
+            text += await _over_limit_offer(mcp, state)
         return ToolOutput(call, text, is_error=True), None
 
     data = result.structured_content
     if data.get("confirmation_id"):  # from preview_order, or a second confirmation
-        state.confirmations[data["confirmation_id"]] = state.turn
+        asked_in = state.turn
+        if call.name == "preview_order":
+            offered_in = state.confirmations.get(_offer_key(data["cart"]))
+            if offered_in == state.turn - 1:  # the user is answering that very question now
+                asked_in = offered_in
+        state.confirmations[data["confirmation_id"]] = asked_in
     return ToolOutput(call, json.dumps(data, ensure_ascii=False, separators=(",", ":"))), data
 
 
@@ -248,6 +320,8 @@ async def run_turn(
             await anyio.sleep(1)  # the server may still be finishing it
             result.done = await anyio.to_thread.run_sync(_found_done, user_id, state.latest)
         if not result.done:
+            if refuses_consent(message):
+                await anyio.to_thread.run_sync(_forget_questions, conversation_id)
             raise failure
         log.warning("reply cut short after an order step: %s", failure.code)
         piece = f"\n\n{result.done}" if result.text else result.done

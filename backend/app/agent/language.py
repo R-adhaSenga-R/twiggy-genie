@@ -1,6 +1,7 @@
 """Work out the language to reply in, so the model does not have to guess."""
 
 import re
+from collections.abc import Sequence
 
 _HINGLISH = re.compile(
     r"\b(hai|hain|haan|kar|karo|kardo|kr|krdo|kya|mein|nahi|nhi|mujhe|muje|mere|chahiye|chaiye|"
@@ -14,12 +15,22 @@ _NOT_HINGLISH = re.compile(r"\b(?:chow|lo) mein\b", re.I)
 BUTTONS = ("yes, place the order", "yes, confirm the large order")
 
 
-def reply_language(message: str, first_turn: bool) -> str:
+DEFAULT = "English only, with no Hindi words except dish names"
+
+
+def _language_of(message: str) -> str | None:
+    """The language of one message, or None if it is too short to tell."""
     if re.search(r"[\u0900-\u097F]", message):
         return "Hindi, in Devanagari"
     if _HINGLISH.search(_NOT_HINGLISH.sub("", message)):
         return "Hinglish, in Latin letters"
-    too_short = len(message.split()) <= 2 or message.strip().lower() in BUTTONS
-    if too_short and not first_turn:  # "ok", "yes": too short to tell
-        return "the same language as your last reply"
-    return "English only, with no Hindi words except dish names"
+    # People who write Hinglish also say "make it two" and "yes please".
+    if len(message.split()) <= 4 or message.strip().lower() in BUTTONS:
+        return None
+    return DEFAULT
+
+
+def reply_language(message: str, earlier: Sequence[str] = ()) -> str:
+    """`earlier` has the user's previous messages, the newest first."""
+    found = (language for text in (message, *earlier) if (language := _language_of(text)))
+    return next(found, DEFAULT)

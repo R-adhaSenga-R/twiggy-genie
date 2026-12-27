@@ -3,6 +3,7 @@ import { type FormEvent, useEffect, useRef, useState } from "react";
 import { api, ApiError, type Cart, type Dish, type Me, type PlaceResult, type Preview, type SearchResult, type Step } from "./api";
 import { DishFacts, RichText, rupees, VegMark } from "./bits";
 import type { Pending } from "./Panel";
+import { canListen, hush, speak, useVoice } from "./voice";
 
 interface GenieEntry {
   kind: "genie";
@@ -76,6 +77,7 @@ export function Chat({ me, cart, pending, notes, open, onResult, onTurnEnd, onCu
   const [conversation, setConversation] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
+  const [voiceProblem, setVoiceProblem] = useState(""); // not in the log, where it would end a waiting question
   const end = useRef<HTMLDivElement>(null);
   const shownNotes = useRef(0);
 
@@ -109,8 +111,12 @@ export function Chat({ me, cart, pending, notes, open, onResult, onTurnEnd, onCu
       return now.map((e, i) => (i === index && e.kind === "genie" ? change(e) : e));
     });
 
-  async function send(message: string) {
+  async function send(message: string, spoken = false) {
     if (busy || !message.trim()) return;
+    voice.cancel();
+    hush();
+    setVoiceProblem("");
+    let answer = "";
     setBusy(true);
     setDraft("");
     setEntries((now) => [...now, { kind: "user", text: message }, { kind: "genie", text: "", steps: [], dishes: [], ask: null }]);
@@ -119,7 +125,10 @@ export function Chat({ me, cart, pending, notes, open, onResult, onTurnEnd, onCu
     try {
       await api.chat(message, conversation, (event) => {
         if (event.type === "start") setConversation(event.conversation_id);
-        else if (event.type === "text") update((e) => ({ ...e, text: e.text + event.text }));
+        else if (event.type === "text") {
+          answer += event.text;
+          update((e) => ({ ...e, text: e.text + event.text }));
+        }
         else if (event.type === "tool_start") update((e) => ({ ...e, steps: [...e.steps, { id: event.id, name: event.name, running: true }] }));
         else if (event.type === "tool_end") {
           const { type: _, result, ...step } = event;
@@ -152,8 +161,15 @@ export function Chat({ me, cart, pending, notes, open, onResult, onTurnEnd, onCu
       setEntries((now) => now.filter((e) => e.kind !== "genie" || e.text || e.steps.length));
       setBusy(false);
       onTurnEnd();
+      if (spoken) speak(answer); // answer in the way the user asked
     }
   }
+
+  const voice = useVoice(
+    setDraft,
+    (said) => void send(said, true),
+    setVoiceProblem,
+  );
 
   function submit(event: FormEvent) {
     event.preventDefault();
@@ -167,7 +183,12 @@ export function Chat({ me, cart, pending, notes, open, onResult, onTurnEnd, onCu
     <section className="chat" aria-label="Chat with Genie">
       <header>
         <h2>Genie</h2>
-        <button className="quiet" disabled={busy || !entries.length} onClick={() => { setEntries([]); setConversation(null); }}>
+        {canListen && (
+          <button className="quiet" disabled={voice.listening} title="The language you speak" onClick={voice.switchLanguage}>
+            Voice: {voice.language === "en-IN" ? "English" : "हिन्दी"}
+          </button>
+        )}
+        <button className="quiet" disabled={busy || !entries.length} onClick={() => { hush(); setEntries([]); setConversation(null); }}>
           New chat
         </button>
         <button className="quiet only-small" onClick={onClose}>
@@ -178,7 +199,7 @@ export function Chat({ me, cart, pending, notes, open, onResult, onTurnEnd, onCu
         {entries.length === 0 && (
           <div className="hello">
             <h3>What do you feel like{me.name && `, ${me.name.split(" ")[0]}`}?</h3>
-            <p>Tell me in your own words. Hinglish is fine too.</p>
+            <p>Tell me in your own words{canListen && ", typed or spoken"}. Hinglish is fine too.</p>
             {suggestions().map((s) => (
               <button key={s} className="suggest" onClick={() => void send(s)}>
                 {s}
@@ -237,8 +258,17 @@ export function Chat({ me, cart, pending, notes, open, onResult, onTurnEnd, onCu
           <span>View cart</span>
         </button>
       )}
+      {voiceProblem && <p className="notice bad" role="alert">{voiceProblem}</p>}
       <form onSubmit={submit}>
-        <input value={draft} maxLength={1000} placeholder="Ask for a dish, a mood or a budget" aria-label="Message to Genie" onChange={(e) => setDraft(e.target.value)} />
+        <input value={draft} maxLength={1000} placeholder={voice.listening ? "Listening…" : "Ask for a dish, a mood or a budget"} aria-label="Message to Genie" readOnly={voice.listening} onChange={(e) => setDraft(e.target.value)} />
+        {canListen && (
+          <button type="button" className="mic" disabled={busy} aria-pressed={voice.listening} aria-label={voice.listening ? "Stop listening" : "Speak to Genie"} onClick={() => { setVoiceProblem(""); voice.toggle(); }}>
+            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+              <rect x="9" y="3" width="6" height="11" rx="3" />
+              <path d="M5 11a7 7 0 0 0 14 0M12 18v3" />
+            </svg>
+          </button>
+        )}
         <button className="primary" disabled={busy || !draft.trim()}>
           Send
         </button>

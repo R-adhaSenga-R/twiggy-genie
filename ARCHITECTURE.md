@@ -1,6 +1,6 @@
 # Twiggy Genie: architecture
 
-> Status: sections 2 to 9 are built and tested locally. Deployment is still to come.
+> Status: built, tested and live at https://twiggy-genie-prod.up.railway.app
 
 Twiggy Genie lets a user order food in plain language, from Twiggy's own chat or from any MCP-capable assistant. The main idea is simple: **the model suggests, the code decides.** Every safety rule lives in the commerce layer, so it holds for every client.
 
@@ -71,7 +71,7 @@ Every cart, order, confirmation and chat query is filtered by the signed-in user
 
 All tools have typed input and output schemas. Errors use fixed codes such as `ALLERGEN_BLOCKED`, `DIET_BLOCKED`, `RESTAURANT_CLOSED` and `CONFIRMATION_EXPIRED`, so any model can explain them.
 
-A tool refuses arguments that it does not have. Without this, an assistant that sends `allergens` instead of `avoid_allergens` would tell the user that the allergy counts.
+A tool never ignores an argument that it does not have. Without this, an assistant that sends `no_nuts` would tell the user that the allergy counts. Common other names are applied under their real name (`allergens` becomes `avoid_allergens`), and `city` and `restaurant_id` are checked against the facts. Everything else is refused.
 
 ## 4. Confirmation flow
 
@@ -116,7 +116,9 @@ A tool refuses arguments that it does not have. Without this, an assistant that 
 - **Never ask** for something already in the profile.
 - **No exact match:** say so and offer the closest safe options.
 
-These choices are made by the model, guided by the prompt. Ordering is different: **code decides whether `place_order` may run** (`app/agent/consent.py`). Both rules must hold:
+These choices are made by the model, guided by the prompt. One edit is checked in code: a swap must bring a different dish (`app/agent/swap.py`). The menu has the same dish in several forms, and the model kept swapping "Kadai Paneer" for "Kadai Paneer (Large)", even when told not to.
+
+Ordering is different: **code decides whether `place_order` may run** (`app/agent/consent.py`). Both rules must hold:
 
 1. The confirmation id was issued in an earlier turn, so the user has seen the preview and replied.
 2. The reply is a clear yes and nothing else, in English, Hinglish or Hindi. Every word must be a known word of agreement, so "yes tomorrow", "yes, I am allergic to nuts" and "ji nahi" do not count. This rule only refuses. If it is wrong, Genie asks again.
@@ -125,9 +127,10 @@ Other points:
 
 - Each turn uses its own MCP token, which lasts 10 minutes and is deleted when the turn ends.
 - Current facts (time, area, diet, allergies, cart, latest order) are sent with each user message. Earlier history is never changed, because both model providers return signed reasoning that must be sent back as it was.
+- If a request fails, a waiting confirmation is dropped, unless the message was a plain yes. In a live test, "swap the paneer" failed because the model was busy, and the next "yes" ordered the old dish.
 - A failed turn is not saved, so the history stays valid. There is one exception. If the model fails or time runs out after an order was placed or cancelled, code finishes the reply ("Your order TW... is placed.") and the turn is saved. Otherwise the user would hear "please try again" and could order twice.
 
-**A real example.** A user set a ₹300 limit and then asked for two portions (₹544). Genie asked whether to raise the limit, and the user replied "haan kar do". The model raised the limit, previewed again and tried to order in the same turn. The code refused, because the user had not seen the new preview, and Genie asked once more.
+**A real example.** A user set a ₹300 limit and then asked for two portions (₹544). Genie asked whether to order anyway, and the user replied "haan kar do". At first the code refused, because the new preview was made after that yes, and Genie had to ask the same question again. Now code remembers exactly which cart the question was about: dishes, prices, delivery time, allergies and warnings. If the very next message is a clear yes and nothing has changed, the order may go through. Any difference means a new question, and an order above ₹2,000 still needs its second yes.
 
 ## 8. Web app
 
@@ -137,6 +140,7 @@ Other points:
 - Tool calls appear as short lines that expand for detail.
 - After a lost connection, the app reads the cart and the orders again, because the server may have finished the work.
 - The "Yes, place order" button in the chat works only for the current confirmation. Any change to the cart removes it.
+- Voice uses the browser's speech recognition and speech output. The words go through `/api/chat` like typed ones, so no rule is different for speech.
 - Colours: off-white background, saffron for actions, deep green for safety badges.
 
 ## 9. Evals
@@ -178,4 +182,4 @@ Known data gaps that the agent must handle honestly:
 
 1. **Day 1:** database, commerce API, MCP server, test token, safety tests, first deployment.
 2. **Day 2:** Genie, web app, live tracking, first eval run.
-3. **Day 3:** eval fixes, Hinglish, time-of-day suggestions, documents. Voice only if there is room.
+3. **Day 3:** eval fixes, Hinglish, time-of-day suggestions, voice, deployment, documents.

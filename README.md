@@ -2,16 +2,19 @@
 
 Order food in plain language from any MCP-capable assistant, or from Twiggy's own web chat. Diet, allergy and spending rules are enforced in code, so they hold for every client.
 
+**Live app:** https://twiggy-genie-prod.up.railway.app · **MCP endpoint:** https://twiggy-genie-prod.up.railway.app/mcp
+
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and the reasons behind it.
 
 ## Status
 
 | Part | State |
 |---|---|
-| Commerce API, MCP server, test token | Working locally, with tests |
-| Genie agent and web app | Working locally with Gemini |
+| Commerce API, MCP server, test token | Live, with tests |
+| Genie agent and web app | Live, with Gemini |
 | Evals | Five runs done; results below |
-| Deployment | Not done yet |
+| Deployment | Live on Railway, with Postgres on Neon |
+| Bonus | Voice ordering, Hinglish and Hindi, suggestions for the time of day |
 
 ## Run it locally
 
@@ -31,8 +34,10 @@ Open `http://localhost:8000` for the web app. The REST API reference is at `http
 
 ## Get a test token
 
+For a local copy, use `http://localhost:8000` instead of the live address.
+
 ```bash
-curl -X POST http://localhost:8000/api/eval/token \
+curl -X POST https://twiggy-genie-prod.up.railway.app/api/eval/token \
   -H 'Content-Type: application/json' \
   -d '{"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru", "budget": 500}'
 ```
@@ -44,7 +49,7 @@ This creates a fresh user with that profile and returns `{"token": "..."}`. Send
 **MCP Inspector** (needs a recent Node.js version)
 
 ```bash
-npx @modelcontextprotocol/inspector@latest --cli http://localhost:8000/mcp \
+npx @modelcontextprotocol/inspector@latest --cli https://twiggy-genie-prod.up.railway.app/mcp \
   --transport http --method tools/list --header "Authorization: Bearer <token>"
 ```
 
@@ -56,8 +61,8 @@ npx @modelcontextprotocol/inspector@latest --cli http://localhost:8000/mcp \
     "twiggy": {
       "command": "npx",
       "args": [
-        "-y", "mcp-remote", "http://localhost:8000/mcp",
-        "--transport", "http-only", "--allow-http",
+        "-y", "mcp-remote", "https://twiggy-genie-prod.up.railway.app/mcp",
+        "--transport", "http-only",
         "--header", "Authorization:${TWIGGY_AUTH}"
       ],
       "env": { "TWIGGY_AUTH": "Bearer <token>" }
@@ -65,6 +70,8 @@ npx @modelcontextprotocol/inspector@latest --cli http://localhost:8000/mcp \
   }
 }
 ```
+
+For a local copy, also add `"--allow-http"` to `args`.
 
 ## How ordering works
 
@@ -74,6 +81,8 @@ npx @modelcontextprotocol/inspector@latest --cli http://localhost:8000/mcp \
 
 Refused calls return a tool error that contains a fixed code, such as `ALLERGEN_BLOCKED`, `DIET_BLOCKED`, `RESTAURANT_CLOSED` or `CONFIRMATION_EXPIRED`.
 
+Clients often guess argument names. A common other name, such as `allergens` for `avoid_allergens`, is applied under its real name. `city` and `restaurant_id` are checked against the facts. Any other unknown argument is refused with `UNKNOWN_ARGUMENT`, because an ignored allergy or limit would be dangerous.
+
 An allergy can be sent with `search_restaurants`, `add_to_cart` or `preview_order`. It then applies to this order and to later ones. No tool can remove it. The user can, in the web app.
 
 ## Genie
@@ -82,6 +91,13 @@ Genie is Twiggy's own agent. It is an ordinary MCP client of `/mcp`. Set `LLM_PR
 
 - `POST /api/chat` with `{"message": "...", "conversation_id": "..."}` streams text, tool steps and results as server-sent events. It needs a web login.
 - `GET /api/orders/{id}/events` streams order status changes.
+
+### Bonus features
+
+- **Voice ordering:** press the microphone in the chat, say what you want, and Genie answers aloud. "Voice: English / हिन्दी" sets the language you speak. A spoken "yes" passes the same check in code as a typed one. It uses the browser's own speech tools, so it needs a browser that has them, such as Chrome. Some browsers send the sound to their maker's speech service.
+- **Hinglish and Hindi:** Genie answers in the language of the chat, and a short "make it two" does not change it.
+- **Time of day:** the first suggestions fit breakfast, lunch, snack or dinner time.
+- **"My usual":** Genie finds favourites in past orders.
 
 For work on the web app, run `npm run dev` in `web/` next to the backend. It reloads on every change.
 
@@ -128,6 +144,8 @@ Model: `gemini-3.1-flash-lite`, 27 December 2026.
 **The failure (X5):** the user asked to "swap the paneer for something less spicy". Genie chose another Kadai Paneer with a lower spice level. It is less spicy, but it is the same dish. Run 4 failed in the same way.
 
 **The times:** Gemini's free tier was slow on this day. The code before the review was just as slow in a direct comparison, and our own server needs about 0.2 seconds for a reply. In run 4 the median was 2.1 s.
+
+**Changes since this run:** a swap must now bring a different dish, which is checked in code (`app/agent/swap.py`). One "yes" is enough after Genie asks about going over a limit. The numbers above are from before these changes.
 
 **One correction:** the scorer first failed cases 10 and 40, because it did not accept "I cannot" as an honest no. We fixed that rule and scored the saved replies again. It changed no earlier run.
 

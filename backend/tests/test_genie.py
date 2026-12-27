@@ -12,6 +12,7 @@ from app.agent.consent import refuses_consent
 from app.agent.genie import run_turn, start_conversation
 from app.agent.language import BUTTONS, reply_language
 from app.agent.models import Reply, ToolCall, Usage
+from app.agent.swap import swap_block_reason
 from app.api import chat as chat_api
 from app.api.deps import RateLimit
 from app.config import get_settings
@@ -131,6 +132,60 @@ def test_large_order_needs_a_yes_twice(chat):
     assert c.say("yes, confirm").trace[0]["summary"].startswith("Placed order")
 
 
+LIMITED = ("preview_order", {"max_total": 400})
+RAISED = ("preview_order", {"max_total": 686})
+TWO = ("update_cart_item", {"dish_id": "D0001", "quantity": 2})
+
+
+def test_one_yes_is_enough_after_a_question_about_the_limit(chat, sql):
+    c = chat(
+        [ADD], [LIMITED], "₹343?", [TWO], [LIMITED], "₹686, order it?", [RAISED], [PLACE], "Ok!"
+    )
+    c.say("a dosa under 400")
+    c.say("make it two")
+    assert "2 x Mysore Masala Dosa, total ₹686" in c.errors[0]  # what Genie must tell the user
+    assert c.say("yes").trace[1]["summary"].startswith("Placed order")
+    assert sql("select total from orders where user_id = :u", u=c.user_id) == [(686,)]
+
+
+@pytest.mark.parametrize("change", [ADD, ("add_to_cart", {"dish_id": "D0004"})])
+def test_a_yes_about_the_limit_counts_only_for_the_same_cart(chat, sql, change):
+    any_limit = ("preview_order", {"max_total": 5000})
+    c = chat([ADD], [TWO], [LIMITED], "₹686?", [change], [any_limit], [PLACE], "Please check.")
+    c.say("two dosas under 400")
+    c.say("yes")
+    assert "USER_HAS_NOT_CONFIRMED" in c.errors[-1]
+    assert sql("select 1 from orders where user_id = :u", u=c.user_id) == []
+
+
+@pytest.mark.parametrize("reply", ["no", "yes but one only", "is it spicy?"])
+def test_the_limit_question_still_needs_a_clear_yes(chat, sql, reply):
+    c = chat([ADD], [TWO], [LIMITED], "₹686?", [RAISED], [PLACE], "Okay.")
+    c.say("two dosas under 400")
+    c.say(reply)
+    assert "USER_DID_NOT_SAY_YES" in c.errors[-1]
+    assert sql("select 1 from orders where user_id = :u", u=c.user_id) == []
+
+
+def test_a_yes_about_the_limit_does_not_count_later(chat, sql):
+    c = chat([ADD], [TWO], [LIMITED], "₹686?", "It is mild.", [RAISED], [PLACE], "Shall I?")
+    c.say("two dosas under 400")
+    c.say("is it spicy?")
+    c.say("ok")  # may only mean "I see"
+    assert "USER_HAS_NOT_CONFIRMED" in c.errors[-1]
+    assert sql("select 1 from orders where user_id = :u", u=c.user_id) == []
+
+
+def test_a_large_order_over_the_limit_still_needs_two_yeses(chat, sql):
+    six = ("update_cart_item", {"dish_id": "D0001", "quantity": 6})
+    raised = ("preview_order", {"max_total": 2058})
+    c = chat([ADD], [six], [LIMITED], "₹2,058?", [raised], [PLACE], [PLACE], "Sure?")
+    c.say("six dosas under 400")
+    c.say("yes")
+    assert "USER_HAS_NOT_CONFIRMED" in c.errors[-1]
+    assert sql("select 1 from orders where user_id = :u", u=c.user_id) == []
+
+
 def test_invented_confirmation_id_is_blocked(chat):
     c = chat([("place_order", {"confirmation_id": "cnf_fake"})], "Sorry.")
     c.say("yes")
@@ -202,6 +257,55 @@ def test_a_failure_before_the_order_is_still_an_error(chat, sql):
     with pytest.raises(AppError, match="busy"):
         c.say("a dosa")
     assert saved_history(sql, c) == []
+
+
+def test_a_yes_after_a_failed_request_does_not_order_the_old_dish(chat, sql):
+    c = chat([ADD], [PREVIEW], "Shall I?", BUSY, [PLACE], "Shall I order the old dish?")
+    c.say("a dosa")
+    with pytest.raises(AppError, match="busy"):
+        c.say("swap it for something less spicy")
+    c.say("yes")
+    assert "CONFIRMATION_UNKNOWN" in c.errors[-1]
+    assert sql("select 1 from orders where user_id = :u", u=c.user_id) == []
+
+
+def test_a_yes_can_be_sent_again_after_a_failure(chat):
+    c = chat([ADD], [PREVIEW], "Shall I?", BUSY, [PLACE], "Done.")
+    c.say("a dosa")
+    with pytest.raises(AppError, match="busy"):
+        c.say("yes")
+    assert c.say("yes").trace[0]["summary"].startswith("Placed order")
+
+
+@pytest.mark.parametrize(
+    ("message", "new_id", "new_name", "blocked"),
+    [
+        ("swap the dosa for something less spicy", "D2", "Masala Dosa (Large)", True),
+        ("swap the dosa for something less spicy", "D2", "Masala Dosa (Combo)", True),
+        ("isko badal do, kam teekha chahiye", "D2", "Masala Dosa", True),
+        ("swap the dosa for something less spicy", "D2", "Idli Sambar", False),
+        ("swap it for the large one", "D2", "Masala Dosa (Large)", False),
+        ("add one more", "D2", "Masala Dosa (Large)", False),
+        ("swap the coke for a coffee", "D1", "Masala Dosa (Combo)", False),  # that one stays
+    ],
+)
+def test_a_swap_brings_a_different_dish(message, new_id, new_name, blocked):
+    in_cart = {"D1": "Masala Dosa (Combo)"}
+    assert bool(swap_block_reason(message, new_id, new_name, in_cart)) == blocked
+
+
+def test_genie_must_pick_again_after_a_poor_swap(chat, sql):
+    remove = ("update_cart_item", {"dish_id": "D0008", "quantity": 0})
+    c = chat(
+        [("add_to_cart", {"dish_id": "D0008"})], "Added.",
+        [remove, ("add_to_cart", {"dish_id": "D0019"})], [("add_to_cart", {"dish_id": "D0013"})],
+        "Swapped.",
+    )  # fmt: skip
+    c.say("a masala dosa")
+    c.say("swap it for something less spicy")
+    assert c.errors[0].startswith("SAME_DISH")
+    rows = sql("select dish_id from cart_items where user_id = :u", u=c.user_id)
+    assert rows == [("D0013",)]
 
 
 def test_genie_is_told_about_the_latest_order(chat, sql):
@@ -394,16 +498,28 @@ def test_order_updates_are_pushed(api, sql):
 
 
 @pytest.mark.parametrize(
-    ("message", "first", "expected"),
+    ("message", "earlier", "expected"),
     [
-        ("make it two", True, "English"),
-        ("kuch teekha khana chahiye", True, "Hinglish"),
-        ("मुझे डोसा चाहिए", True, "Hindi"),
-        ("ok", False, "the same"),
-        ("Yes, place the order", False, "the same"),  # sent by a button, not typed
-        ("I want veg chow mein under 250", True, "English"),
-        ("ek masala dosa bhejo", True, "Hinglish"),
+        ("make it two", [], "English"),
+        ("kuch teekha khana chahiye", [], "Hinglish"),
+        ("मुझे डोसा चाहिए", [], "Hindi"),
+        ("I want veg chow mein under 250", [], "English"),
+        ("ek masala dosa bhejo", [], "Hinglish"),
+        # A short message does not change the language of the chat.
+        ("make it two", ["kuch teekha chahiye"], "Hinglish"),
+        ("ok", ["make it two", "मुझे डोसा चाहिए"], "Hindi"),
+        ("ok", ["one masala dosa for me please", "kuch teekha chahiye"], "English"),
+        ("Yes, confirm the large order", ["das dosa chahiye"], "Hinglish"),  # sent by a button
+        ("please show me something else instead", ["kuch teekha chahiye"], "English"),
     ],
 )
-def test_reply_language(message, first, expected):
-    assert reply_language(message, first).startswith(expected)
+def test_reply_language(message, earlier, expected):
+    assert reply_language(message, earlier).startswith(expected)
+
+
+def test_the_language_of_the_chat_is_remembered(chat, sql):
+    c = chat("Zaroor!", "Theek hai!")
+    c.say("kuch teekha chahiye")
+    c.say("make it two")
+    contexts = [m["text"] for m in saved_history(sql, c) if m["role"] == "user"]
+    assert "Reply in: Hinglish" in contexts[1]

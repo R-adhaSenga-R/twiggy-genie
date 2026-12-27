@@ -1,6 +1,7 @@
 """The Twiggy MCP server: a thin, typed layer over the commerce services."""
 
 import logging
+import re
 from collections.abc import Callable
 from typing import Annotated, Any
 
@@ -17,8 +18,9 @@ from sqlalchemy.orm import Session
 
 from app.db import new_session
 from app.domain.food import KNOWN_ALLERGENS
+from app.domain.geo import normalise_city
 from app.errors import AppError, invalid_input
-from app.models import User
+from app.models import Dish, User
 from app.schemas import CartView, Menu, OrderView, PastOrders, PlaceResult, Preview, SearchResult
 from app.services import carts, catalogue, orders, users
 
@@ -90,15 +92,93 @@ async def _as_user[T](work: Callable[[Session, User], T]) -> T:
         raise ToolError(f"{exc.code}: {exc.message}") from exc
 
 
-class StrictServer(MCPServer):
-    """Refuses arguments that a tool does not have.
+# Other names that clients use for the same thing. Each one is applied, never dropped.
+_AVOID = dict.fromkeys(
+    ("allergens", "allergies", "exclude_allergens", "allergens_to_avoid"), "avoid_allergens"
+)
+_SAME_AS: dict[str, dict[str, str]] = {
+    "search_restaurants": {
+        **_AVOID, "q": "query", "dish": "query", "veg": "veg_only", "is_veg": "veg_only",
+        "vegetarian": "veg_only", "price_max": "max_price", "rating": "min_rating",
+        "max_eta": "max_eta_minutes", "max_eta_min": "max_eta_minutes",
+        "max_delivery_minutes": "max_eta_minutes",
+    },
+    "get_menu": {"id": "restaurant_id"},
+    "add_to_cart": {**_AVOID, "item_id": "dish_id", "qty": "quantity"},
+    "update_cart_item": {"item_id": "dish_id", "qty": "quantity"},
+    "preview_order": _AVOID,
+    "place_order": {"confirmationId": "confirmation_id"},
+    "track_order": {"id": "order_id"},
+    "cancel_order": {"id": "order_id"},
+}  # fmt: skip
 
-    The SDK drops them without a word. An assistant that sent "allergens" instead of
+
+def _check_city(user: User, city: object) -> None:
+    try:
+        same = normalise_city(str(city)) == user.city
+    except ValueError:
+        same = False
+    if not same:
+        raise AppError(
+            "OUT_OF_DELIVERY_AREA",
+            f"This user's address is in {user.city}, so only {user.city} can be searched. Only "
+            "the user can change the address, in the Twiggy web app.",
+        )
+
+
+def _check_restaurant(db: Session, dish_id: object, restaurant_id: object) -> None:
+    dish = db.get(Dish, str(dish_id).strip().upper())
+    if dish is not None and dish.restaurant_id != str(restaurant_id).strip().upper():
+        raise AppError(
+            "WRONG_RESTAURANT",
+            f"Dish {dish.id} belongs to restaurant {dish.restaurant_id}, not {restaurant_id}.",
+        )
+
+
+async def _understand_extras(name: str, given: dict[str, Any], known: set[str]) -> dict[str, Any]:
+    """Accept common extra arguments whose meaning is certain.
+
+    Clients guess names, and a refusal then costs an order for no gain in safety. An extra argument
+    is either applied under its real name or checked against the facts. Anything else stays in the
+    result, and the caller refuses it.
+    """
+    args = {k: v for k, v in given.items() if k in known or v is not None}
+    for other, real in _SAME_AS.get(name, {}).items():
+        if other in args and args.get(real) is None:
+            args[real] = args.pop(other)
+    if isinstance(args.get("avoid_allergens"), str):
+        args["avoid_allergens"] = [args["avoid_allergens"]]
+    if name == "search_restaurants" and "city" in args:
+        city = args.pop("city")
+        await _as_user(lambda _, user: _check_city(user, city))
+    if name == "search_restaurants" and "diet" in args:
+        # The profile always applies. A stricter diet in the call also counts.
+        diet = re.sub("[^a-z]", "", str(args["diet"]).lower())
+        if diet in ("veg", "vegetarian"):
+            args["veg_only"] = True
+            del args["diet"]
+        elif diet == "jain":
+            args["query"] = f"jain {args.get('query') or ''}".strip()
+            del args["diet"]
+        elif diet in ("nonveg", "nonvegetarian"):  # allows everything, so there is nothing to add
+            del args["diet"]
+    if name == "add_to_cart" and "restaurant_id" in args:
+        restaurant_id = args.pop("restaurant_id")
+        await _as_user(lambda db, _: _check_restaurant(db, args.get("dish_id"), restaurant_id))
+    return args
+
+
+class StrictServer(MCPServer):
+    """Refuses arguments that a tool does not have and that it cannot understand for certain.
+
+    The SDK drops them without a word. An assistant that sent "no_nuts" instead of
     "avoid_allergens" would then tell the user that the allergy counts.
     """
 
     async def call_tool(self, name: str, arguments: dict[str, Any], context=None):
         known = {t.name: t.input_schema.get("properties", {}) for t in await self.list_tools()}
+        if name in known:
+            arguments = await _understand_extras(name, arguments, {*known[name]})
         if name in known and (unknown := sorted(arguments.keys() - known[name].keys())):
             raise ToolError(
                 f"UNKNOWN_ARGUMENT: {name} has no argument {', '.join(unknown)}. "
